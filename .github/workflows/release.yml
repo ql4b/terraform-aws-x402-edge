@@ -13,25 +13,28 @@ on:
       - synchronize
       - reopened
 
+# Read-only by default; jobs that need more declare it themselves.
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
 
 jobs:
   validate:
     name: Validate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       # assets/edge/index.js is a minified build output that every consumer
       # deploys, so it cannot be reviewed by eye. Rebuild it from handler/ with
       # the pinned toolchain and fail if the committed copy differs: the bundle
       # must be exactly what the reviewed source produces.
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
@@ -52,7 +55,7 @@ jobs:
           fi
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           # Tests use file-scoped override_module blocks, which need a modern
           # terraform. The module itself only requires >= 1.4 (see versions).
@@ -68,9 +71,9 @@ jobs:
         run: terraform validate
 
       - name: Setup TFLint
-        uses: terraform-linters/setup-tflint@v4
+        uses: terraform-linters/setup-tflint@90f302c255ef959cbfb4bd10581afecdb7ece3e6 # v4
         with:
-          tflint_version: latest
+          tflint_version: v0.66.0
 
       - name: Run TFLint
         run: |
@@ -81,7 +84,7 @@ jobs:
         run: terraform test -filter=tests/unit.tftest.hcl
 
       - name: Run Checkov
-        uses: bridgecrewio/checkov-action@v12
+        uses: bridgecrewio/checkov-action@172e92467db810283fc976574dcdd08a704bc432 # v12
         with:
           directory: .
           framework: terraform
@@ -93,14 +96,16 @@ jobs:
     needs: validate
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # pushes the terraform-docs commit
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.head_ref || github.ref_name }}
 
       - name: Generate terraform-docs
-        uses: terraform-docs/gh-actions@v1
+        uses: terraform-docs/gh-actions@6de6da0cefcc6b4b7a5cbea4d79d97060733093c # v1
         with:
           working-dir: .
           output-file: README.md
@@ -113,9 +118,13 @@ jobs:
     needs: [validate, docs]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # tags, release commit, CHANGELOG
+      issues: write # release comments
+      pull-requests: write # release comments
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -123,12 +132,22 @@ jobs:
         run: git pull --ff-only origin main
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
       - name: Install semantic-release plugins
-        run: npm install --no-save semantic-release @semantic-release/commit-analyzer @semantic-release/release-notes-generator @semantic-release/changelog @semantic-release/github @semantic-release/git conventional-changelog-conventionalcommits@7
+        # Exact versions: a plugin released later must not run with the
+        # release token until someone has chosen to adopt it.
+        run: >-
+          npm install --no-save
+          semantic-release@25.0.9
+          @semantic-release/commit-analyzer@13.0.1
+          @semantic-release/release-notes-generator@14.1.1
+          @semantic-release/changelog@7.0.0
+          @semantic-release/github@12.0.11
+          @semantic-release/git@11.0.1
+          conventional-changelog-conventionalcommits@7.0.2
 
       - name: Run semantic-release
         env:
