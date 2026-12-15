@@ -22,6 +22,27 @@ export function isUndecodablePayment(headerValue: string | undefined): boolean {
 }
 
 /**
+ * Facilitators report a failed settlement with a short machine code (for
+ * example `insufficient_funds`). That is useful to the payer and safe to show.
+ * Anything else (free text, a stack, a URL) is not.
+ */
+const SAFE_SETTLEMENT_REASON = /^[A-Za-z0-9_.:-]{1,80}$/;
+
+/**
+ * Body of the 402 returned when settlement fails. `details` carries the
+ * facilitator's reason only when it is a short machine code. Text from a thrown
+ * error is never included: it can name internal hosts, secret ARNs or
+ * facilitator response bodies. That detail goes to the logs instead.
+ */
+export function settlementFailedBody(reason?: unknown): { error: string; details?: string } {
+  const body: { error: string; details?: string } = { error: 'Settlement failed' };
+  if (typeof reason === 'string' && SAFE_SETTLEMENT_REASON.test(reason)) {
+    body.details = reason;
+  }
+  return body;
+}
+
+/**
  * Replace the generic `error` in a 402's PAYMENT-REQUIRED header. The response
  * body is derived from that header, so one change covers both. Returns the
  * headers unchanged if the header is absent or cannot be re-encoded.

@@ -4,7 +4,12 @@ import { CloudFrontHTTPAdapter } from './adapter';
 import { toLambdaResponse, LambdaEdgeResponse } from './responses';
 import { createX402Server, type X402ServerConfig } from './server';
 import { CredentialsUnavailableError } from './credentials';
-import { isUndecodablePayment, withErrorMessage, UNDECODABLE_PAYMENT_ERROR } from './payment-errors';
+import {
+  isUndecodablePayment,
+  withErrorMessage,
+  settlementFailedBody,
+  UNDECODABLE_PAYMENT_ERROR,
+} from './payment-errors';
 import { isCanonicalRequestPath } from './request-path';
 import { PENDING_SETTLEMENT_HEADER, prepareVerifiedRequestForOrigin } from './forward';
 import { buildPendingSettlement, settlementDeclaredExtensions } from './settlement-context';
@@ -248,13 +253,17 @@ export function createX402Middleware(config: X402ServerConfig) {
         }
         return { type: MiddlewareResultType.CONTINUE, response };
       } else {
-        console.error('Settlement failed:', settlement.errorReason);
+        // errorReason is a machine code and may reach the client (see
+        // settlementFailedBody). errorMessage is free-form diagnostics for
+        // operators: it can change between facilitators and releases and must
+        // stay in the logs.
+        console.error('Settlement failed:', settlement.errorReason, settlement.errorMessage);
         return {
           type: MiddlewareResultType.RESPOND,
           response: toLambdaResponse(
             402,
             { 'Content-Type': 'application/json' },
-            { error: 'Settlement failed', details: settlement.errorReason }
+            settlementFailedBody(settlement.errorReason)
           ),
         };
       }
@@ -265,10 +274,9 @@ export function createX402Middleware(config: X402ServerConfig) {
         response: toLambdaResponse(
           402,
           { 'Content-Type': 'application/json' },
-          {
-            error: 'Settlement failed',
-            details: error instanceof Error ? error.message : 'Unknown error',
-          }
+          // The thrown error is logged above, not returned: its message can
+          // carry internal hosts, secret ARNs or facilitator response text.
+          settlementFailedBody()
         ),
       };
     }
