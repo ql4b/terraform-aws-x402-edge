@@ -1,0 +1,28 @@
+version: 2
+
+updates:
+  # Actions are pinned to commit SHAs (see .github/workflows/release.yml), so
+  # they only move when this opens a PR that someone reviews. Dependabot keeps
+  # the "# vN" comment next to the SHA in step.
+  #
+  # Not covered, bump by hand: the tflint version and the semantic-release
+  # plugin set, which are pinned inside the workflow rather than in a manifest.
+  # semantic-release 26.x needs Node 26, so do not take it without changing
+  # the runner's Node version.
+  #
+  # Deliberately not enabled for the npm ecosystem in /handler: its dependencies
+  # are pinned exactly and ship inside the committed bundle, so every bump needs
+  # a rebuilt assets/edge/index.js. A bot PR cannot do that, and it would fail
+  # the bundle check by design. Handler dependencies are bumped by hand.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      # "ci" does not trigger a semantic-release version.
+      prefix: ci
+    groups:
+      github-actions:
+        patterns:
+          - "*"
