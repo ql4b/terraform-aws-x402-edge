@@ -61,9 +61,11 @@ Replay de-duplication is the first candidate (see Security hardening).
 Idempotency the *facilitator* enforces on `/settle` needs no state at all and
 already fits.
 
-Do not rebuild what AWS WAF already provides natively. Rate-based rules,
-Bot Control label pricing and Solana are covered by the WAF variant (below);
-state at the edge is for what WAF has no equivalent for.
+Do not rebuild what AWS WAF already provides natively. Bot Control label
+pricing and Solana are covered by the WAF variant (below). Rate-based rules are
+a WAF feature the variant does not wire today; if rate limiting is the need,
+extending the variant is the first option to weigh before adding state here.
+State at the edge is for what WAF has no equivalent for.
 
 ## Relationship to AWS WAF Monetize
 
@@ -252,12 +254,10 @@ listed separately from what only the consumer's distribution can.
   tooling are pinned, the workflow token is read-only by default with per-job
   grants, Dependabot proposes action updates, and `CODEOWNERS` covers the
   bundle, handler, IAM and release paths.
-
-### In review
-
-- **Explicit signer identity (2.0.0, breaking).** `signer_did` and `signer_kid`
-  lose their Cloudless defaults and are required when `offer_receipt` is
-  enabled, so a deployment cannot advertise an identity it does not control.
+- **Explicit signer identity** (v2.0.0, breaking). `signer_did` and
+  `signer_kid` lost their Cloudless defaults and are required when
+  `offer_receipt` is enabled, so a deployment cannot advertise an identity it
+  does not control.
 
 ### Known limits
 

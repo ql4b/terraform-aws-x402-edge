@@ -166,12 +166,36 @@ variable "offer_receipt" {
     DID document themselves, listing the signer address as a
     `verificationMethod` (type `EcdsaSecp256k1RecoveryMethod2020`,
     `blockchainAccountId = "eip155:<chainId>:<address>"`) for `signer_did`, so
-    clients know which address to trust. `signer_kid` (default
-    `did:web:x402.cloudless.sh#key-1`) must equal that verificationMethod id;
-    it is metadata for EIP-712 (the verifier does not resolve it) but MUST match
-    the published DID doc.
+    clients know which address to trust. `signer_did` and `signer_kid` are
+    REQUIRED when `enabled = true` and have no default: a default would
+    advertise an identity that is not yours. `signer_kid` must be a DID URL
+    under `signer_did` (`<signer_did>#<fragment>`), must equal that
+    verificationMethod id, and is metadata for EIP-712 (the verifier does not
+    resolve it) but MUST match the published DID doc.
   EOT
   default     = null
+
+  validation {
+    condition = (
+      var.offer_receipt == null || !try(var.offer_receipt.enabled, false) ||
+      (try(length(trimspace(var.offer_receipt.signer_did)) > 0, false) && try(length(trimspace(var.offer_receipt.signer_kid)) > 0, false))
+    )
+    error_message = "offer_receipt.signer_did and offer_receipt.signer_kid are required when offer_receipt.enabled = true. There is no default: set them to the did:web you host at /.well-known/did.json and its verificationMethod id (e.g. did:web:api.example.com and did:web:api.example.com#key-1)."
+  }
+
+  # Only checks the shape once both are set; the block above reports absence.
+  validation {
+    condition = (
+      var.offer_receipt == null || !try(var.offer_receipt.enabled, false) ||
+      try(var.offer_receipt.signer_did == null || var.offer_receipt.signer_kid == null, true) ||
+      try(
+        can(regex("^did:[a-z0-9]+:.+", var.offer_receipt.signer_did)) &&
+        substr(var.offer_receipt.signer_kid, 0, length(var.offer_receipt.signer_did) + 1) == "${var.offer_receipt.signer_did}#",
+        false
+      )
+    )
+    error_message = "offer_receipt.signer_did must be a DID (did:<method>:<id>, e.g. did:web:api.example.com) and offer_receipt.signer_kid must be a DID URL under it (<signer_did>#<fragment>, e.g. did:web:api.example.com#key-1)."
+  }
 
   validation {
     condition     = var.offer_receipt == null || can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+-[A-Za-z0-9]{6}$", var.offer_receipt.signing_key_secret_arn))

@@ -243,8 +243,8 @@ module "x402_edge" {
   offer_receipt = {
     enabled                = true
     signing_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:x402/offer-receipt-signing-key-AbCdEf"
-    # signer_did           = "did:web:api.example.com"        # defaults to did:web:x402.cloudless.sh
-    # signer_kid           = "did:web:api.example.com#key-1"  # must equal the did.json verificationMethod id
+    signer_did             = "did:web:api.example.com"        # required: the did:web you host at /.well-known/did.json
+    signer_kid             = "did:web:api.example.com#key-1"  # required: must equal the did.json verificationMethod id
     # include_tx_hash      = false
     # offer_validity_seconds = 300
     # cache_ttl_seconds    = 300
@@ -252,6 +252,13 @@ module "x402_edge" {
 }
 ```
 
+- **`signer_did` and `signer_kid` are required** when `enabled = true`, and have
+  no default. Before 2.0 they defaulted to a Cloudless `did:web`, which would
+  have a deployment advertise an identity it does not control. `signer_kid` must
+  be a DID URL under `signer_did` (`<signer_did>#<fragment>`). Upgrading from 1.x
+  with `offer_receipt` enabled and neither set: set both to the DID you host,
+  or the plan fails with a validation error. To keep the old identity (only if
+  you control `x402.cloudless.sh`), set them to the previous defaults explicitly.
 - **Dedicated signing key, in Secrets Manager, pre-existing.** The signing key
   MUST be a DEDICATED secp256k1 key, **separate from `pay_to`** (signing identity
   is not the payment address). Store the hex private key (0x-prefixed, or a JSON

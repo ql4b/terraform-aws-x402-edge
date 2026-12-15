@@ -299,6 +299,8 @@ run "offer_receipt_enabled_renders_block_and_grants_read" {
     offer_receipt = {
       enabled                = true
       signing_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:cloudless-x402/offer-receipt-signing-key-AbCdEf"
+      signer_did             = "did:web:api.example.com"
+      signer_kid             = "did:web:api.example.com#key-1"
     }
   }
 
@@ -318,13 +320,18 @@ run "offer_receipt_enabled_renders_block_and_grants_read" {
   }
 
   assert {
-    condition     = jsondecode(output.config_json).offerReceipt.kid == "did:web:x402.cloudless.sh#key-1"
-    error_message = "offerReceipt.kid must default to the published did:web key-1."
+    condition     = jsondecode(output.config_json).offerReceipt.kid == "did:web:api.example.com#key-1"
+    error_message = "offerReceipt.kid must carry the input signer_kid, never a default."
   }
 
   assert {
-    condition     = jsondecode(output.config_json).offerReceipt.signerDid == "did:web:x402.cloudless.sh"
-    error_message = "offerReceipt.signerDid must default to the published did:web."
+    condition     = jsondecode(output.config_json).offerReceipt.signerDid == "did:web:api.example.com"
+    error_message = "offerReceipt.signerDid must carry the input signer_did, never a default."
+  }
+
+  assert {
+    condition     = !strcontains(output.config_json, "cloudless.sh")
+    error_message = "No Cloudless identity may appear in a rendered config unless the caller set it."
   }
 
   assert {
@@ -381,6 +388,8 @@ run "offer_receipt_partial_arn_fails" {
     offer_receipt = {
       enabled                = true
       signing_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:cloudless-x402/offer-receipt-signing-key"
+      signer_did             = "did:web:api.example.com"
+      signer_kid             = "did:web:api.example.com#key-1"
     }
   }
 
@@ -394,11 +403,115 @@ run "offer_receipt_bad_format_fails" {
     offer_receipt = {
       enabled                = true
       signing_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:cloudless-x402/offer-receipt-signing-key-AbCdEf"
+      signer_did             = "did:web:api.example.com"
+      signer_kid             = "did:web:api.example.com#key-1"
       format                 = "jws"
     }
   }
 
   expect_failures = [var.offer_receipt]
+}
+
+run "offer_receipt_requires_signer_did_and_kid" {
+  command = plan
+
+  variables {
+    offer_receipt = {
+      enabled                = true
+      signing_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:cloudless-x402/offer-receipt-signing-key-AbCdEf"
+    }
+  }
+
+  expect_failures = [var.offer_receipt]
+}
+
+run "offer_receipt_requires_signer_kid" {
+  command = plan
+
+  variables {
+    offer_receipt = {
+      enabled                = true
+      signing_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:cloudless-x402/offer-receipt-signing-key-AbCdEf"
+      signer_did             = "did:web:api.example.com"
+    }
+  }
+
+  expect_failures = [var.offer_receipt]
+}
+
+run "offer_receipt_requires_signer_did" {
+  command = plan
+
+  variables {
+    offer_receipt = {
+      enabled                = true
+      signing_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:cloudless-x402/offer-receipt-signing-key-AbCdEf"
+      signer_kid             = "did:web:api.example.com#key-1"
+    }
+  }
+
+  expect_failures = [var.offer_receipt]
+}
+
+run "offer_receipt_rejects_blank_signer" {
+  command = plan
+
+  variables {
+    offer_receipt = {
+      enabled                = true
+      signing_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:cloudless-x402/offer-receipt-signing-key-AbCdEf"
+      signer_did             = "  "
+      signer_kid             = "  "
+    }
+  }
+
+  expect_failures = [var.offer_receipt]
+}
+
+run "offer_receipt_rejects_non_did_signer" {
+  command = plan
+
+  variables {
+    offer_receipt = {
+      enabled                = true
+      signing_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:cloudless-x402/offer-receipt-signing-key-AbCdEf"
+      signer_did             = "api.example.com"
+      signer_kid             = "api.example.com#key-1"
+    }
+  }
+
+  expect_failures = [var.offer_receipt]
+}
+
+run "offer_receipt_rejects_kid_outside_signer_did" {
+  command = plan
+
+  variables {
+    offer_receipt = {
+      enabled                = true
+      signing_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:cloudless-x402/offer-receipt-signing-key-AbCdEf"
+      signer_did             = "did:web:api.example.com"
+      signer_kid             = "did:web:other.example.com#key-1"
+    }
+  }
+
+  expect_failures = [var.offer_receipt]
+}
+
+run "offer_receipt_disabled_needs_no_signer" {
+  command = plan
+
+  variables {
+    offer_receipt = {
+      enabled                = false
+      signing_key_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:cloudless-x402/offer-receipt-signing-key-AbCdEf"
+    }
+  }
+
+  assert {
+    condition     = !contains(keys(jsondecode(output.config_json)), "offerReceipt")
+    error_message = "A disabled offer_receipt needs no signer fields and renders nothing."
+  }
 }
 
 # --- Policies and associations ---
