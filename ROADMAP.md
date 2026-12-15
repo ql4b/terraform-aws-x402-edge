@@ -34,15 +34,36 @@ Out of scope: a payment-aware regional origin (e.g. a function colocated with
 the facilitator). That serves a different case — new APIs, not retrofits —
 and belongs in a separate module.
 
-**Customizing the payment flow is explicitly that separate case, not a planned
-edge feature.** The edge split runs verify and settle as two isolated
-Lambda@Edge invocations with no shared state, so anything that must remember
-something across the lifecycle — idempotency / retry de-duplication, spend caps,
-rate limiting, step-up challenges, auth-capture (authorize→capture→void) — has
-no home at the edge. Those belong to a stateful payment runtime, planned
-separately. The one exception that keeps the retrofit pure: idempotency the
-*facilitator* enforces on `/settle` needs no edge state, and is the only form of
-it that fits here.
+**State is not ruled out; it is not built.** The edge split runs verify and
+settle as two isolated Lambda@Edge invocations that hold no state of their own,
+so a feature that must remember something across the lifecycle needs a service
+the edge calls. That is feasible: the module already reads Secrets Manager
+replicas from the edge (`secret_replica_reads`), and AWS documents Lambda@Edge
+reading DynamoDB global tables. A state call on the paid path is the same kind of
+network call as verify and settle, so it fits the first principle as long as
+unpaid traffic never touches state. What decides whether a feature fits is the
+consistency it needs:
+
+- **Approximate is enough** (rate limiting, spend caps): eventually consistent
+  replication, or no module state at all (a WAF rate-based rule).
+- **Stateless is better** (step-up challenges): a signed, short-lived token.
+- **Atomic is required** (idempotency / retry de-duplication, one-time nonces,
+  replay protection): a strongly consistent conditional write, from one
+  authority Region or a strongly consistent multi-Region table, at the cost of
+  latency on the paid path.
+- **A workflow with a ledger** (authorize → capture → void) most likely belongs
+  in a stateful payment runtime the edge calls, not in the edge.
+
+If any of this is built, the ground rules are: opt-in behind a flag; state
+owned by the consumer and referenced by ARN, like `facilitator_auth`; touched
+only on the paid path; fail closed when state is unreachable. Not scheduled.
+Replay de-duplication is the first candidate (see Security hardening).
+Idempotency the *facilitator* enforces on `/settle` needs no state at all and
+already fits.
+
+Do not rebuild what AWS WAF already provides natively. Rate-based rules,
+Bot Control label pricing and Solana are covered by the WAF variant (below);
+state at the edge is for what WAF has no equivalent for.
 
 ## Relationship to AWS WAF Monetize
 
@@ -53,6 +74,14 @@ the basic flat-price case. It is the AWS-native alternative to this module for
 the same "Direct" retrofit pattern (CloudFront in front of an unchanged
 origin). This section records where they differ, honestly, so the module's
 reason to exist stays clear.
+
+The WAF variant is its own module,
+[`ql4b/x402-waf/aws`](https://github.com/ql4b/terraform-aws-x402-waf) (v0.0.1,
+in progress). It wires the web ACL, Bot Control labels and `monetize` rules, so
+this project integrates with WAF instead of re-implementing it. Cover each path
+with one of the two, not both: a request paid at WAF would reach the edge
+functions for the same route and be asked to pay again, and that interaction has
+not been tested.
 
 Where WAF Monetize is the better choice:
 
@@ -71,12 +100,16 @@ Where this module differs:
 - **No WAF, no per-request WAF fee.** WAF Monetize requires a WAF web ACL,
   billed per evaluation on every request. On a cheap, high-volume route that
   evaluation fee can dominate a sub-cent price. This module adds no WAF cost.
-- **Settle only on origin success.** This module settles in origin-response
-  **only when the origin returned `< 400`**, so a failed origin never charges
-  the client. WAF Monetize settles at request time against the quote; AWS's own
-  guidance flags settlement-then-delivery-failure as a case needing separate
-  handling. For a route whose origin can fail or return nothing, the
-  origin-response gate is a correctness advantage.
+- **Per-route discovery metadata.** This module emits per-route facilitator
+  discovery metadata (for example Bazaar) in the 402; the WAF variant does not
+  expose it. In the other direction, WAF knows who the client is through Bot
+  Control labels and can price by it; this module sees only the payment.
+- **Settlement timing is the same shape.** Both verify first, let the origin
+  answer, and settle afterwards, so neither charges for a failed origin; if
+  settlement fails the client gets a 402 and not the content. They differ in
+  the threshold: this module settles on any status below 400, AWS WAF settles
+  on 2xx (per AWS documentation). Narrowing this module to 2xx is under
+  consideration (see Security hardening).
 
 Not a competitor on everything: WAF Monetize prices *per request, fixed before
 the response exists*. AWS's own "per-token" sample works around that with a
@@ -235,8 +268,8 @@ are not mistaken for guarantees.
   preflight, so concurrent requests carrying one valid authorization each reach
   the origin; only one settles, the rest get a 402 and no content. Keep paid
   origins cheap or idempotent, and put a rate-based rule on the paid behavior.
-  A short-lived nonce reservation would close this, but needs state the edge
-  does not have (see Vision).
+  A short-lived nonce reservation would close this; it needs a state call on the
+  paid path (see Vision).
 - **Settlement runs on any origin status below 400**, including 3xx, 304 and
   responses to `HEAD` / `OPTIONS`. Settling on `2xx` only is under
   consideration. It changes
@@ -293,7 +326,10 @@ Roughly in order; each its own release.
 2. **Multiple facilitators with precedence and fallback.** The SDK already
    supports several (earlier ones win). This, not a second network, gives
    resilience against a facilitator outage.
-3. **Solana.** Re-add `ExactSvmScheme`; separate Solana `payTo`.
+3. **Solana.** Re-add `ExactSvmScheme`; separate Solana `payTo`. AWS WAF already
+   supports Solana, so weigh this against pointing Solana traffic at the WAF
+   variant before building it here; the case for building it is a facilitator
+   choice WAF does not offer.
 4. **Key value store + refresher.** When templates outgrow the function code
    limit, or facilitator capability changes between deploys start to matter.
    The refresher runs the SDK on a schedule and after apply.
