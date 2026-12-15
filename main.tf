@@ -111,15 +111,16 @@ locals {
       }
     },
     # Offer-receipt is opt-in. Gate strictly on `enabled` so a non-null but
-    # disabled object renders NO offerReceipt key (≡ off). kid/signerDid default
-    # to the published did:web constants so a minimal enable is interop-ready.
+    # disabled object renders NO offerReceipt key (≡ off). signer_did and
+    # signer_kid have no default: variables.tf requires them when enabled, so a
+    # deployment can never advertise someone else's did:web identity.
     !try(var.offer_receipt.enabled, false) ? {} : {
       offerReceipt = {
         enabled              = true
         format               = var.offer_receipt.format
         signingKeySecretArn  = var.offer_receipt.signing_key_secret_arn
-        signerDid            = coalesce(var.offer_receipt.signer_did, "did:web:x402.cloudless.sh")
-        kid                  = coalesce(var.offer_receipt.signer_kid, "did:web:x402.cloudless.sh#key-1")
+        signerDid            = var.offer_receipt.signer_did
+        kid                  = var.offer_receipt.signer_kid
         includeTxHash        = var.offer_receipt.include_tx_hash
         offerValiditySeconds = var.offer_receipt.offer_validity_seconds
         cacheTtlSeconds      = var.offer_receipt.cache_ttl_seconds
