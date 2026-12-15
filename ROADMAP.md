@@ -20,7 +20,9 @@ Principles that follow from that:
   payment must not depend on the distance between an edge location and a
   facilitator.
 - **New behaviour lands behind flags; defaults keep current behaviour.**
-  Upgrades within a major version are non-breaking.
+  Upgrades within a major version are non-breaking. The exception is a fix that
+  must tighten a default: it ships as a major (2.0 requires an explicit signer
+  identity, see Security hardening).
 - **The SDK stays the source of truth.** Challenges are produced by the real
   x402 SDK (at build/plan time or by a refresher), never re-implemented in
   edge code.
@@ -32,15 +34,36 @@ Out of scope: a payment-aware regional origin (e.g. a function colocated with
 the facilitator). That serves a different case — new APIs, not retrofits —
 and belongs in a separate module.
 
-**Customizing the payment flow is explicitly that separate case, not a planned
-edge feature.** The edge split runs verify and settle as two isolated
-Lambda@Edge invocations with no shared state, so anything that must remember
-something across the lifecycle — idempotency / retry de-duplication, spend caps,
-rate limiting, step-up challenges, auth-capture (authorize→capture→void) — has
-no home at the edge. Those belong to a stateful payment runtime, planned
-separately. The one exception that keeps the retrofit pure: idempotency the
-*facilitator* enforces on `/settle` needs no edge state, and is the only form of
-it that fits here.
+**State is not ruled out; it is not built.** The edge split runs verify and
+settle as two isolated Lambda@Edge invocations that hold no state of their own,
+so a feature that must remember something across the lifecycle needs a service
+the edge calls. That is feasible: the module already reads Secrets Manager
+replicas from the edge (`secret_replica_reads`), and AWS documents Lambda@Edge
+reading DynamoDB global tables. A state call on the paid path is the same kind of
+network call as verify and settle, so it fits the first principle as long as
+unpaid traffic never touches state. What decides whether a feature fits is the
+consistency it needs:
+
+- **Approximate is enough** (rate limiting, spend caps): eventually consistent
+  replication, or no module state at all (a WAF rate-based rule).
+- **Stateless is better** (step-up challenges): a signed, short-lived token.
+- **Atomic is required** (idempotency / retry de-duplication, one-time nonces,
+  replay protection): a strongly consistent conditional write, from one
+  authority Region or a strongly consistent multi-Region table, at the cost of
+  latency on the paid path.
+- **A workflow with a ledger** (authorize → capture → void) most likely belongs
+  in a stateful payment runtime the edge calls, not in the edge.
+
+If any of this is built, the ground rules are: opt-in behind a flag; state
+owned by the consumer and referenced by ARN, like `facilitator_auth`; touched
+only on the paid path; fail closed when state is unreachable. Not scheduled.
+Replay de-duplication is the first candidate (see Security hardening).
+Idempotency the *facilitator* enforces on `/settle` needs no state at all and
+already fits.
+
+Do not rebuild what AWS WAF already provides natively. Rate-based rules,
+Bot Control label pricing and Solana are covered by the WAF variant (below);
+state at the edge is for what WAF has no equivalent for.
 
 ## Relationship to AWS WAF Monetize
 
@@ -51,6 +74,14 @@ the basic flat-price case. It is the AWS-native alternative to this module for
 the same "Direct" retrofit pattern (CloudFront in front of an unchanged
 origin). This section records where they differ, honestly, so the module's
 reason to exist stays clear.
+
+The WAF variant is its own module,
+[`ql4b/x402-waf/aws`](https://github.com/ql4b/terraform-aws-x402-waf) (v0.0.1,
+in progress). It wires the web ACL, Bot Control labels and `monetize` rules, so
+this project integrates with WAF instead of re-implementing it. Cover each path
+with one of the two, not both: a request paid at WAF would reach the edge
+functions for the same route and be asked to pay again, and that interaction has
+not been tested.
 
 Where WAF Monetize is the better choice:
 
@@ -69,12 +100,16 @@ Where this module differs:
 - **No WAF, no per-request WAF fee.** WAF Monetize requires a WAF web ACL,
   billed per evaluation on every request. On a cheap, high-volume route that
   evaluation fee can dominate a sub-cent price. This module adds no WAF cost.
-- **Settle only on origin success.** This module settles in origin-response
-  **only when the origin returned `< 400`**, so a failed origin never charges
-  the client. WAF Monetize settles at request time against the quote; AWS's own
-  guidance flags settlement-then-delivery-failure as a case needing separate
-  handling. For a route whose origin can fail or return nothing, the
-  origin-response gate is a correctness advantage.
+- **Per-route discovery metadata.** This module emits per-route facilitator
+  discovery metadata (for example Bazaar) in the 402; the WAF variant does not
+  expose it. In the other direction, WAF knows who the client is through Bot
+  Control labels and can price by it; this module sees only the payment.
+- **Settlement timing is the same shape.** Both verify first, let the origin
+  answer, and settle afterwards, so neither charges for a failed origin; if
+  settlement fails the client gets a 402 and not the content. They differ in
+  the threshold: this module settles on any status below 400, AWS WAF settles
+  on 2xx (per AWS documentation). Narrowing this module to 2xx is under
+  consideration (see Security hardening).
 
 Not a competitor on everything: WAF Monetize prices *per request, fixed before
 the response exists*. AWS's own "per-token" sample works around that with a
@@ -164,7 +199,8 @@ keyed facilitators get their own `type` when needed.
   pass-through.
 - As shipped, the secret is read on every cold start, not only on the paid
   path: CDP's `/supported` requires auth, so `bake_supported` is unavailable
-  and `initialize()` makes an authenticated `/supported` call.
+  and `initialize()` makes an authenticated `/supported` call. (v1.4.0's
+  `supported_json` later removed that call; see below.)
 - Follow-up: read the nearest Secrets Manager replica, chosen by the execution
   region (`AWS_REGION`) from a static map with the ARN's region as fallback —
   only where the per-fetch latency logs show it is worth it. The IAM grant
@@ -176,6 +212,91 @@ keyed facilitators get their own `type` when needed.
   per-IP limits cannot be relied on.
 - Plan-time `/supported` for CDP needs a JWT-signing step, not a plain
   `data "http"` (not done; this is what keeps `bake_supported` off for CDP).
+
+### v1.3 – v1.5 — shipped
+
+- **v1.3.0 — Signed Offers & Receipts** (`offer_receipt`, default off). The
+  edge signs an offer per `accepts[]` entry and a receipt into
+  `PAYMENT-RESPONSE`. The module signs only; the consumer hosts the DID
+  document.
+- **v1.4.0 — `supported_json`.** The facilitator's `/supported` supplied as
+  operator config, so a keyed facilitator (CDP) also skips the cold-start call
+  without the unauthenticated plan-time fetch.
+- **v1.5.0 — `secret_replica_reads`.** Read the facilitator and signing-key
+  secrets from a Secrets Manager replica in the execution region first, with
+  the ARN's region as fallback.
+- **v1.5.x — hardening fixes.** See Security hardening below.
+
+## Security hardening
+
+Findings from a threat-model pass of the module (Dec 2026). Direction, not
+commitments, like the rest of this file. What the module can enforce itself is
+listed separately from what only the consumer's distribution can.
+
+### Shipped
+
+- **Non-canonical request paths are rejected** before route matching (v1.5.4):
+  encoded dot / slash / percent / backslash, dot-segments, `//` and control
+  characters get a 400. The edge, the route table and the origin must agree on
+  which resource a request names; accepting only canonical paths removes the
+  need to guess how every hop interprets an unusual one.
+- **`PAYMENT-SIGNATURE` is no longer forwarded to the origin** after
+  verification (v1.5.5).
+- **A failed settlement no longer returns thrown-error text** in the 402
+  (v1.5.7). The facilitator's `errorReason` is returned as `details` only when
+  it is a short machine code; free-form text, including `errorMessage`, stays
+  in the logs.
+- **Supply chain.** CI rebuilds `assets/edge/index.js` from `handler/` and
+  fails if the committed bundle differs, so the minified bundle every consumer
+  deploys has to match the reviewed source. Actions and release
+  tooling are pinned, the workflow token is read-only by default with per-job
+  grants, Dependabot proposes action updates, and `CODEOWNERS` covers the
+  bundle, handler, IAM and release paths.
+
+### In review
+
+- **Explicit signer identity (2.0.0, breaking).** `signer_did` and `signer_kid`
+  lose their Cloudless defaults and are required when `offer_receipt` is
+  enabled, so a deployment cannot advertise an identity it does not control.
+
+### Known limits
+
+These follow from the verify → forward → settle design and are stated so they
+are not mistaken for guarantees.
+
+- **Origin work is not payment-bound until settlement.** Verify is a read-only
+  preflight, so concurrent requests carrying one valid authorization each reach
+  the origin; only one settles, the rest get a 402 and no content. Keep paid
+  origins cheap or idempotent, and put a rate-based rule on the paid behavior.
+  A short-lived nonce reservation would close this; it needs a state call on the
+  paid path (see Vision).
+- **Settlement runs on any origin status below 400**, including 3xx, 304 and
+  responses to `HEAD` / `OPTIONS`. Settling on `2xx` only is under
+  consideration. It changes
+  what a payer is charged for, so it needs a flag or a major version rather
+  than a silent default change.
+- **The signed payment payload travels to the origin** inside
+  `x-x402-pending-settlement`, because origin-response has no other channel to
+  it. The authorization is bound to `pay_to`, so it cannot redirect funds, but
+  anyone who can read origin logs could submit it first. Open design question:
+  seal the header with a key from Secrets Manager so the origin cannot read it,
+  without adding edge state.
+- **The facilitator is a single trusted party** for verify and settle. Multiple
+  facilitators with fallback (follow-up step 2) improve availability, not trust.
+
+### Consumer responsibilities
+
+The module cannot enforce these on a distribution it does not own:
+
+- Attach the module's cache policy (`Managed-CachingDisabled`) to every paid
+  behavior. Origin-request only runs on a cache miss, so a cached paid response
+  is served without verification.
+- Make the origin reachable only through CloudFront (origin access control, VPC
+  origin, or a secret header). A public origin bypasses the gate.
+- Cover every paid method and path pattern with a behavior that carries the
+  associations. A route key with a verb leaves the other methods unpaid.
+- Prefer `supported_json` (reviewed, committed) to `bake_supported`, which
+  bakes an unauthenticated plan-time fetch into every edge replica.
 
 ## Considered, not committed
 
@@ -205,7 +326,10 @@ Roughly in order; each its own release.
 2. **Multiple facilitators with precedence and fallback.** The SDK already
    supports several (earlier ones win). This, not a second network, gives
    resilience against a facilitator outage.
-3. **Solana.** Re-add `ExactSvmScheme`; separate Solana `payTo`.
+3. **Solana.** Re-add `ExactSvmScheme`; separate Solana `payTo`. AWS WAF already
+   supports Solana, so weigh this against pointing Solana traffic at the WAF
+   variant before building it here; the case for building it is a facilitator
+   choice WAF does not offer.
 4. **Key value store + refresher.** When templates outgrow the function code
    limit, or facilitator capability changes between deploys start to matter.
    The refresher runs the SDK on a schedule and after apply.
