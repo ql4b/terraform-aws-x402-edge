@@ -515,6 +515,11 @@ cd handler && npm ci && npm run typecheck && npm run build
 | <a name="output_route_patterns"></a> [route\_patterns](#output\_route\_patterns) | The configured x402 route patterns (keys of var.routes). Each must be covered by a paid cache behavior. |
 <!-- END_TF_DOCS -->
 
+## Releases
+
+Versions, release notes and upgrade notes for breaking changes are on the
+[GitHub Releases](https://github.com/ql4b/terraform-aws-x402-edge/releases) page.
+
 ## License
 
 Apache 2.0 — see [LICENCE](LICENCE) for details.
