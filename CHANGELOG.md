@@ -1,3 +1,16 @@
+## 2.0.0 (2026-12-15)
+
+* docs: auto-update terraform-docs ([459281e](https://github.com/ql4b/terraform-aws-x402-edge/commit/459281e))
+* fix!: require signer_did and signer_kid when offer_receipt is enabled (#33) ([fd598b7](https://github.com/ql4b/terraform-aws-x402-edge/commit/fd598b7)), closes [#33](https://github.com/ql4b/terraform-aws-x402-edge/issues/33)
+
+### BREAKING CHANGE
+
+* with offer_receipt.enabled = true, signer_did and signer_kid must be set. Configs that relied on the did:web:x402.cloudless.sh defaults now fail validation at plan time. Set both to the DID you host at /.well-known/did.json and its verificationMethod id (for example did:web:api.example.com and did:web:api.example.com#key-1). The handler bundle is unchanged.
+
+* docs(roadmap): mark the explicit signer identity shipped in 2.0.0
+
+Also correct the WAF-variant line: it covers Bot Control label pricing and Solana, not rate-based rules.
+
 ## <small>1.5.8 (2026-12-15)</small>
 
 * docs(roadmap): record v1.3-v1.5 and the security hardening work (#34) ([7695d90](https://github.com/ql4b/terraform-aws-x402-edge/commit/7695d90)), closes [#34](https://github.com/ql4b/terraform-aws-x402-edge/issues/34)
