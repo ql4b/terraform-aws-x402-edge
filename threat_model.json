@@ -1,0 +1,757 @@
+{
+  "schema": 1,
+  "applicationInfo": {
+    "name": "ql4b/x402-edge/aws",
+    "description": "Terraform module that adds an x402 pay-per-request gate to an existing Amazon CloudFront distribution with two Lambda@Edge functions: origin-request verifies the payment or returns a 402; origin-response settles only if the origin answered below 400. Reviewed against v2.0.0, December 2026. See THREAT_MODEL.md."
+  },
+  "architecture": {
+    "description": "Client -> CloudFront (consumer-owned) -> origin-request Lambda@Edge -> origin (consumer-owned) -> origin-response Lambda@Edge. Both functions call the x402 facilitator (verify, settle) and read optional keys from AWS Secrets Manager by ARN."
+  },
+  "dataflow": {
+    "description": "Trust boundaries: internet to edge (payment is the only credential), edge to origin (consumer origin access control), edge to facilitator (HTTPS, optional API key), edge to Secrets Manager (execution role, GetSecretValue on configured secrets), source to consumer deployment (CI, pinned tooling, code owners)."
+  },
+  "assumptions": [],
+  "mitigations": [
+    {
+      "id": "65ee6767-cc01-50fa-8867-8722862d3bc7",
+      "numericId": 1,
+      "status": "mitigationResolved",
+      "content": "origin-request deletes the internal settlement header from every incoming request before any check",
+      "displayOrder": 1,
+      "metadata": []
+    },
+    {
+      "id": "bbb0021d-9bcb-500c-8e5d-5ca6d5c2ad79",
+      "numericId": 2,
+      "status": "mitigationResolved",
+      "content": "Non-canonical paths are rejected with 400 before route matching (v1.5.4)",
+      "displayOrder": 2,
+      "metadata": []
+    },
+    {
+      "id": "242b3e0a-adf6-5007-9b34-ebbfd4aec78b",
+      "numericId": 3,
+      "status": "mitigationResolved",
+      "content": "The handler refuses to start on a missing or invalid config; unreadable secrets return 503 and other errors 500, never a pass-through",
+      "displayOrder": 3,
+      "metadata": []
+    },
+    {
+      "id": "65e37a7a-95f1-5c34-ab6f-9cd246fc7fad",
+      "numericId": 4,
+      "status": "mitigationIdentified",
+      "content": "Attach the module's Managed-CachingDisabled cache policy to every paid behavior",
+      "displayOrder": 4,
+      "metadata": []
+    },
+    {
+      "id": "e0ddf6eb-7c81-5eca-8865-b17505b47453",
+      "numericId": 5,
+      "status": "mitigationIdentified",
+      "content": "Make the origin reachable only through CloudFront (origin access control, VPC origin or a secret header)",
+      "displayOrder": 5,
+      "metadata": []
+    },
+    {
+      "id": "ad3707fc-c6ef-5d88-b6d7-ed3746e707f7",
+      "numericId": 6,
+      "status": "mitigationResolved",
+      "content": "CI rebuilds the bundle from handler/ and fails on any difference; exact dependency pins; code owners; changes reach main only through a PR",
+      "displayOrder": 6,
+      "metadata": []
+    },
+    {
+      "id": "fe5489d9-ec60-58ae-a555-5c6bf3ccd43b",
+      "numericId": 7,
+      "status": "mitigationResolved",
+      "content": "SHA-pinned actions and pinned tools in a shared, SHA-pinned workflow; read-only token with per-job grants; Dependabot; PR-only main; protected release tags",
+      "displayOrder": 7,
+      "metadata": []
+    },
+    {
+      "id": "13bf22e9-f175-5285-b2d2-7b75a0d9258c",
+      "numericId": 8,
+      "status": "mitigationResolved",
+      "content": "Only secret ARNs are configured; values are read at runtime, cached briefly, never logged, and not served stale after a failed refresh",
+      "displayOrder": 8,
+      "metadata": []
+    },
+    {
+      "id": "42719f92-1af4-5412-af49-1ee399c01608",
+      "numericId": 9,
+      "status": "mitigationResolved",
+      "content": "signer_did and signer_kid are required when offer receipts are enabled, with no default (v2.0.0)",
+      "displayOrder": 9,
+      "metadata": []
+    },
+    {
+      "id": "398681c1-2924-5c30-ad78-102315f4ac9f",
+      "numericId": 10,
+      "status": "mitigationResolved",
+      "content": "The 402 carries the facilitator reason only as a short machine code; free-form text goes to logs (v1.5.7)",
+      "displayOrder": 10,
+      "metadata": []
+    },
+    {
+      "id": "7523611d-9bd9-579c-b4be-67018e7ee8da",
+      "numericId": 11,
+      "status": "mitigationResolvedWillNotAction",
+      "content": "Documented: keep paid origins cheap or idempotent and add a rate-based rule; a nonce reservation would need a state call",
+      "displayOrder": 11,
+      "metadata": []
+    },
+    {
+      "id": "88bae53d-c046-5e47-85a5-b1d7ed32d91d",
+      "numericId": 12,
+      "status": "mitigationResolvedWillNotAction",
+      "content": "Settlement fails and the response is replaced with a 402, so no content is released",
+      "displayOrder": 12,
+      "metadata": []
+    },
+    {
+      "id": "181668d6-df19-5b0f-b0e7-f3560b80d734",
+      "numericId": 13,
+      "status": "mitigationIdentified",
+      "content": "Under consideration: settle on 2xx only (issue #35)",
+      "displayOrder": 13,
+      "metadata": []
+    },
+    {
+      "id": "8c7bd12d-8f81-5216-a54f-2f79e972ad6c",
+      "numericId": 14,
+      "status": "mitigationIdentified",
+      "content": "Open design question: keep the payload away from the origin (issue #36); the authorization is bound to pay_to",
+      "displayOrder": 14,
+      "metadata": []
+    },
+    {
+      "id": "855092e1-45fd-58a3-9949-49419f27be91",
+      "numericId": 15,
+      "status": "mitigationResolvedWillNotAction",
+      "content": "The facilitator is a trusted party by design; choose it deliberately and prefer an authenticated one",
+      "displayOrder": 15,
+      "metadata": []
+    },
+    {
+      "id": "629e7077-cf5f-5e33-b034-244de713e154",
+      "numericId": 16,
+      "status": "mitigationIdentified",
+      "content": "Prefer supported_json, reviewed and committed, over bake_supported",
+      "displayOrder": 16,
+      "metadata": []
+    },
+    {
+      "id": "274e279d-7ee9-5fd9-a5cb-431e66bb1963",
+      "numericId": 17,
+      "status": "mitigationIdentified",
+      "content": "Add a rate-based AWS WAF rule on paid behaviors",
+      "displayOrder": 17,
+      "metadata": []
+    }
+  ],
+  "assumptionLinks": [],
+  "mitigationLinks": [
+    {
+      "mitigationId": "65ee6767-cc01-50fa-8867-8722862d3bc7",
+      "linkedId": "bec91fe7-defa-5fd3-a712-236e177acf9b"
+    },
+    {
+      "mitigationId": "bbb0021d-9bcb-500c-8e5d-5ca6d5c2ad79",
+      "linkedId": "0cc1a62f-cbdb-594d-9442-0304a018bde6"
+    },
+    {
+      "mitigationId": "242b3e0a-adf6-5007-9b34-ebbfd4aec78b",
+      "linkedId": "e69be06f-04eb-5f29-94f0-48c3050923b3"
+    },
+    {
+      "mitigationId": "65e37a7a-95f1-5c34-ab6f-9cd246fc7fad",
+      "linkedId": "8876527b-b837-5cc6-8de3-592c424ec77a"
+    },
+    {
+      "mitigationId": "e0ddf6eb-7c81-5eca-8865-b17505b47453",
+      "linkedId": "6c1e9e69-8e30-5dec-8b7c-b73ce7f07433"
+    },
+    {
+      "mitigationId": "ad3707fc-c6ef-5d88-b6d7-ed3746e707f7",
+      "linkedId": "fdc94ace-6f54-530e-ac30-d3d24dbf9a93"
+    },
+    {
+      "mitigationId": "fe5489d9-ec60-58ae-a555-5c6bf3ccd43b",
+      "linkedId": "435d0645-6621-5065-961b-c5fabb350c45"
+    },
+    {
+      "mitigationId": "13bf22e9-f175-5285-b2d2-7b75a0d9258c",
+      "linkedId": "7609b40c-ba5c-5e05-b4ca-4f6aaa4fe180"
+    },
+    {
+      "mitigationId": "42719f92-1af4-5412-af49-1ee399c01608",
+      "linkedId": "537a4448-a991-577a-9ed0-27d7eef22153"
+    },
+    {
+      "mitigationId": "398681c1-2924-5c30-ad78-102315f4ac9f",
+      "linkedId": "be8ecbc8-4365-5ae7-9c1e-126657014d2d"
+    },
+    {
+      "mitigationId": "7523611d-9bd9-579c-b4be-67018e7ee8da",
+      "linkedId": "029ffdd1-4d64-57cc-8cc4-b59610a82b76"
+    },
+    {
+      "mitigationId": "88bae53d-c046-5e47-85a5-b1d7ed32d91d",
+      "linkedId": "b17b5d0d-d42d-5749-a05b-f77662913522"
+    },
+    {
+      "mitigationId": "181668d6-df19-5b0f-b0e7-f3560b80d734",
+      "linkedId": "3577dc87-9c66-5d18-a78e-a235ec8b1fea"
+    },
+    {
+      "mitigationId": "8c7bd12d-8f81-5216-a54f-2f79e972ad6c",
+      "linkedId": "a55e2467-8ddb-51a9-90a1-9b1f8320437b"
+    },
+    {
+      "mitigationId": "855092e1-45fd-58a3-9949-49419f27be91",
+      "linkedId": "a47af2b6-2fcc-5d98-95e1-0474cf5c044e"
+    },
+    {
+      "mitigationId": "629e7077-cf5f-5e33-b034-244de713e154",
+      "linkedId": "c4c24edf-836d-5261-84d6-4b471b52b1fc"
+    },
+    {
+      "mitigationId": "274e279d-7ee9-5fd9-a5cb-431e66bb1963",
+      "linkedId": "658edad1-c821-5918-855f-731f862cd839"
+    }
+  ],
+  "threats": [
+    {
+      "id": "bec91fe7-defa-5fd3-a712-236e177acf9b",
+      "numericId": 1,
+      "threatSource": "client",
+      "prerequisites": "without a valid payment",
+      "threatAction": "inject the internal settlement header the edge uses to mark a request as verified",
+      "threatImpact": "paid content released without payment",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "paid content"
+      ],
+      "statement": "A client without a valid payment can inject the internal settlement header the edge uses to mark a request as verified, which leads to paid content released without payment",
+      "displayOrder": 1,
+      "status": "threatResolved",
+      "tags": [
+        "TM-01",
+        "mitigated"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "E"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "High"
+        }
+      ]
+    },
+    {
+      "id": "0cc1a62f-cbdb-594d-9442-0304a018bde6",
+      "numericId": 2,
+      "threatSource": "client",
+      "prerequisites": "who knows the paid route patterns",
+      "threatAction": "send a path that CloudFront routes to a paid behavior but the route table does not match (encoded slash, dot-segments, double slash)",
+      "threatImpact": "paid content released without payment",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "paid content"
+      ],
+      "statement": "A client who knows the paid route patterns can send a path that CloudFront routes to a paid behavior but the route table does not match (encoded slash, dot-segments, double slash), which leads to paid content released without payment",
+      "displayOrder": 2,
+      "status": "threatResolved",
+      "tags": [
+        "TM-02",
+        "mitigated"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "E"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "High"
+        }
+      ]
+    },
+    {
+      "id": "e69be06f-04eb-5f29-94f0-48c3050923b3",
+      "numericId": 3,
+      "threatSource": "misconfiguration or outage",
+      "prerequisites": "such as a missing config, an unreadable secret or a facilitator error",
+      "threatAction": "make the gate fail open",
+      "threatImpact": "paid content released without payment",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "paid content",
+        "config.json"
+      ],
+      "statement": "A misconfiguration or outage such as a missing config, an unreadable secret or a facilitator error can make the gate fail open, which leads to paid content released without payment",
+      "displayOrder": 3,
+      "status": "threatResolved",
+      "tags": [
+        "TM-03",
+        "mitigated"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "E"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "High"
+        }
+      ]
+    },
+    {
+      "id": "8876527b-b837-5cc6-8de3-592c424ec77a",
+      "numericId": 4,
+      "threatSource": "client",
+      "prerequisites": "when a paid behavior is cached",
+      "threatAction": "receive a cached paid response without verification, since origin-request runs only on a cache miss",
+      "threatImpact": "paid content released without payment",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "paid content"
+      ],
+      "statement": "A client when a paid behavior is cached can receive a cached paid response without verification, since origin-request runs only on a cache miss, which leads to paid content released without payment",
+      "displayOrder": 4,
+      "status": "threatIdentified",
+      "tags": [
+        "TM-04",
+        "consumer"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "E"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "High"
+        }
+      ]
+    },
+    {
+      "id": "6c1e9e69-8e30-5dec-8b7c-b73ce7f07433",
+      "numericId": 5,
+      "threatSource": "client",
+      "prerequisites": "when the origin is reachable without CloudFront",
+      "threatAction": "request the origin directly",
+      "threatImpact": "the payment gate is bypassed",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "paid content"
+      ],
+      "statement": "A client when the origin is reachable without CloudFront can request the origin directly, which leads to the payment gate is bypassed",
+      "displayOrder": 5,
+      "status": "threatIdentified",
+      "tags": [
+        "TM-05",
+        "consumer"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "E"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "High"
+        }
+      ]
+    },
+    {
+      "id": "fdc94ace-6f54-530e-ac30-d3d24dbf9a93",
+      "numericId": 6,
+      "threatSource": "supply-chain attacker",
+      "prerequisites": "with a malicious change or dependency",
+      "threatAction": "ship a tampered edge bundle that every consumer deploys",
+      "threatImpact": "payment bypass or secret theft in every deployment",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "edge bundle",
+        "signing key",
+        "facilitator API key"
+      ],
+      "statement": "A supply-chain attacker with a malicious change or dependency can ship a tampered edge bundle that every consumer deploys, which leads to payment bypass or secret theft in every deployment",
+      "displayOrder": 6,
+      "status": "threatResolved",
+      "tags": [
+        "TM-06",
+        "mitigated"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "T"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "High"
+        }
+      ]
+    },
+    {
+      "id": "435d0645-6621-5065-961b-c5fabb350c45",
+      "numericId": 7,
+      "threatSource": "supply-chain attacker",
+      "prerequisites": "with control of an action or tool used in the release job",
+      "threatAction": "publish a malicious module version",
+      "threatImpact": "a malicious release reaches consumers",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "edge bundle"
+      ],
+      "statement": "A supply-chain attacker with control of an action or tool used in the release job can publish a malicious module version, which leads to a malicious release reaches consumers",
+      "displayOrder": 7,
+      "status": "threatResolved",
+      "tags": [
+        "TM-07",
+        "mitigated"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "E"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "High"
+        }
+      ]
+    },
+    {
+      "id": "7609b40c-ba5c-5e05-b4ca-4f6aaa4fe180",
+      "numericId": 8,
+      "threatSource": "attacker",
+      "prerequisites": "with access to the bundle, Terraform state, logs or lambda:GetFunction",
+      "threatAction": "read the facilitator API key or the signing key",
+      "threatImpact": "credentials stolen",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "facilitator API key",
+        "signing key"
+      ],
+      "statement": "A attacker with access to the bundle, Terraform state, logs or lambda:GetFunction can read the facilitator API key or the signing key, which leads to credentials stolen",
+      "displayOrder": 8,
+      "status": "threatResolved",
+      "tags": [
+        "TM-08",
+        "mitigated"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "I"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "High"
+        }
+      ]
+    },
+    {
+      "id": "537a4448-a991-577a-9ed0-27d7eef22153",
+      "numericId": 9,
+      "threatSource": "operator",
+      "prerequisites": "who enables offer receipts without setting a signer identity",
+      "threatAction": "advertise a DID the operator does not control",
+      "threatImpact": "offers and receipts attributed to the wrong party",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "signing key"
+      ],
+      "statement": "A operator who enables offer receipts without setting a signer identity can advertise a DID the operator does not control, which leads to offers and receipts attributed to the wrong party",
+      "displayOrder": 9,
+      "status": "threatResolved",
+      "tags": [
+        "TM-09",
+        "mitigated"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "S"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "Medium"
+        }
+      ]
+    },
+    {
+      "id": "be8ecbc8-4365-5ae7-9c1e-126657014d2d",
+      "numericId": 10,
+      "threatSource": "client",
+      "prerequisites": "who triggers a settlement failure",
+      "threatAction": "read internal detail (hosts, ARNs, facilitator text) from the 402 body",
+      "threatImpact": "internal information disclosed",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "config.json"
+      ],
+      "statement": "A client who triggers a settlement failure can read internal detail (hosts, ARNs, facilitator text) from the 402 body, which leads to internal information disclosed",
+      "displayOrder": 10,
+      "status": "threatResolved",
+      "tags": [
+        "TM-10",
+        "mitigated"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "I"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "Low"
+        }
+      ]
+    },
+    {
+      "id": "029ffdd1-4d64-57cc-8cc4-b59610a82b76",
+      "numericId": 11,
+      "threatSource": "client",
+      "prerequisites": "holding one valid payment authorization",
+      "threatAction": "send it in many concurrent requests, each of which reaches the origin while only one settles",
+      "threatImpact": "origin work and cost without matching payment",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "paid content"
+      ],
+      "statement": "A client holding one valid payment authorization can send it in many concurrent requests, each of which reaches the origin while only one settles, which leads to origin work and cost without matching payment",
+      "displayOrder": 11,
+      "status": "threatIdentified",
+      "tags": [
+        "TM-11",
+        "accepted"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "D"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "Medium"
+        }
+      ]
+    },
+    {
+      "id": "b17b5d0d-d42d-5749-a05b-f77662913522",
+      "numericId": 12,
+      "threatSource": "payer",
+      "prerequisites": "after verification succeeds",
+      "threatAction": "move the funds before settlement",
+      "threatImpact": "origin work lost; no content is released",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "paid content"
+      ],
+      "statement": "A payer after verification succeeds can move the funds before settlement, which leads to origin work lost; no content is released",
+      "displayOrder": 12,
+      "status": "threatIdentified",
+      "tags": [
+        "TM-12",
+        "accepted"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "T"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "Low"
+        }
+      ]
+    },
+    {
+      "id": "3577dc87-9c66-5d18-a78e-a235ec8b1fea",
+      "numericId": 13,
+      "threatSource": "payer or origin",
+      "prerequisites": "on a paid route",
+      "threatAction": "get a 3xx, 304, HEAD or OPTIONS response that still counts as success",
+      "threatImpact": "payment taken for a response without content",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "paid content"
+      ],
+      "statement": "A payer or origin on a paid route can get a 3xx, 304, HEAD or OPTIONS response that still counts as success, which leads to payment taken for a response without content",
+      "displayOrder": 13,
+      "status": "threatIdentified",
+      "tags": [
+        "TM-13",
+        "open"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "R"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "Low"
+        }
+      ]
+    },
+    {
+      "id": "a55e2467-8ddb-51a9-90a1-9b1f8320437b",
+      "numericId": 14,
+      "threatSource": "party with origin access",
+      "prerequisites": "who can read origin request logs",
+      "threatAction": "read the signed payment from the internal header and submit it first",
+      "threatImpact": "payer charged without receiving content",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "signed payment authorization"
+      ],
+      "statement": "A party with origin access who can read origin request logs can read the signed payment from the internal header and submit it first, which leads to payer charged without receiving content",
+      "displayOrder": 14,
+      "status": "threatIdentified",
+      "tags": [
+        "TM-14",
+        "open"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "I"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "Medium"
+        }
+      ]
+    },
+    {
+      "id": "a47af2b6-2fcc-5d98-95e1-0474cf5c044e",
+      "numericId": 15,
+      "threatSource": "compromised or malicious facilitator",
+      "prerequisites": "trusted for verify and settle",
+      "threatAction": "return a false result or withhold settlement",
+      "threatImpact": "free content or lost revenue",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "paid content",
+        "signed payment authorization"
+      ],
+      "statement": "A compromised or malicious facilitator trusted for verify and settle can return a false result or withhold settlement, which leads to free content or lost revenue",
+      "displayOrder": 15,
+      "status": "threatIdentified",
+      "tags": [
+        "TM-15",
+        "accepted"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "S"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "Medium"
+        }
+      ]
+    },
+    {
+      "id": "c4c24edf-836d-5261-84d6-4b471b52b1fc",
+      "numericId": 16,
+      "threatSource": "network attacker or compromised facilitator",
+      "prerequisites": "when bake_supported is enabled",
+      "threatAction": "poison the unauthenticated plan-time /supported response",
+      "threatImpact": "wrong payment kinds baked into every edge replica",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "config.json"
+      ],
+      "statement": "A network attacker or compromised facilitator when bake_supported is enabled can poison the unauthenticated plan-time /supported response, which leads to wrong payment kinds baked into every edge replica",
+      "displayOrder": 16,
+      "status": "threatIdentified",
+      "tags": [
+        "TM-16",
+        "consumer"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "T"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "Low"
+        }
+      ]
+    },
+    {
+      "id": "658edad1-c821-5918-855f-731f862cd839",
+      "numericId": 17,
+      "threatSource": "denial-of-service actor",
+      "prerequisites": "with only HTTP access",
+      "threatAction": "flood paid routes with invalid payments",
+      "threatImpact": "facilitator quota or edge capacity exhausted for real buyers",
+      "impactedGoal": [],
+      "impactedAssets": [
+        "paid content"
+      ],
+      "statement": "A denial-of-service actor with only HTTP access can flood paid routes with invalid payments, which leads to facilitator quota or edge capacity exhausted for real buyers",
+      "displayOrder": 17,
+      "status": "threatIdentified",
+      "tags": [
+        "TM-17",
+        "consumer"
+      ],
+      "metadata": [
+        {
+          "key": "STRIDE",
+          "value": [
+            "D"
+          ]
+        },
+        {
+          "key": "Priority",
+          "value": "Medium"
+        }
+      ]
+    }
+  ]
+}

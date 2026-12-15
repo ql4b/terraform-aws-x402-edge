@@ -515,6 +515,16 @@ cd handler && npm ci && npm run typecheck && npm run build
 | <a name="output_route_patterns"></a> [route\_patterns](#output\_route\_patterns) | The configured x402 route patterns (keys of var.routes). Each must be covered by a paid cache behavior. |
 <!-- END_TF_DOCS -->
 
+## Security
+
+- **Reporting a vulnerability:** privately, as described in [SECURITY.md](SECURITY.md).
+  Do not open a public issue.
+- **Threat model:** [THREAT_MODEL.md](THREAT_MODEL.md) covers trust boundaries,
+  each threat with its status, what the module enforces and what your
+  distribution must, and the accepted and open risks.
+  [`threat_model.json`](threat_model.json) is the same model for
+  [AWS Threat Composer](https://awslabs.github.io/threat-composer/).
+
 ## Releases
 
 Versions, release notes and upgrade notes for breaking changes are on the
