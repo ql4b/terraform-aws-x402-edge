@@ -26,6 +26,31 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # assets/edge/index.js is a minified build output that every consumer
+      # deploys, so it cannot be reviewed by eye. Rebuild it from handler/ with
+      # the pinned toolchain and fail if the committed copy differs: the bundle
+      # must be exactly what the reviewed source produces.
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Handler typecheck and tests
+        working-directory: handler
+        run: |
+          npm ci --ignore-scripts
+          npm run typecheck
+          npm test
+
+      - name: Verify committed bundle matches handler source
+        working-directory: handler
+        run: |
+          npm run build
+          if ! git diff --exit-code -- ../assets/edge/index.js; then
+            echo "::error file=assets/edge/index.js::Committed bundle differs from a clean build of handler/. Run 'cd handler && npm ci && npm run build' and commit the result."
+            exit 1
+          fi
+
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
