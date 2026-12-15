@@ -1,0 +1,19 @@
+# Review ownership for the parts of this module that decide what consumers run
+# and what the edge functions are allowed to do. A team, not individuals, so
+# this file stays valid as maintainers change.
+#
+# The team must have write access to this repository, otherwise GitHub ignores
+# the entry. Last matching pattern wins.
+
+# What consumers deploy. assets/edge/index.js is minified build output; the CI
+# bundle check ties it to handler/, review ties handler/ to intent.
+/assets/   @ql4b/maintainers
+/handler/  @ql4b/maintainers
+
+# Which headers reach the origin, the IAM grants, and the Lambda@Edge limits.
+/main.tf       @ql4b/maintainers
+/variables.tf  @ql4b/maintainers
+
+# Release path: workflows, release config, and this file itself.
+/.github/        @ql4b/maintainers
+/.releaserc.yml  @ql4b/maintainers
