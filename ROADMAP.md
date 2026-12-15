@@ -20,7 +20,9 @@ Principles that follow from that:
   payment must not depend on the distance between an edge location and a
   facilitator.
 - **New behaviour lands behind flags; defaults keep current behaviour.**
-  Upgrades within a major version are non-breaking.
+  Upgrades within a major version are non-breaking. The exception is a fix that
+  must tighten a default: it ships as a major (2.0 requires an explicit signer
+  identity, see Security hardening).
 - **The SDK stays the source of truth.** Challenges are produced by the real
   x402 SDK (at build/plan time or by a refresher), never re-implemented in
   edge code.
@@ -164,7 +166,8 @@ keyed facilitators get their own `type` when needed.
   pass-through.
 - As shipped, the secret is read on every cold start, not only on the paid
   path: CDP's `/supported` requires auth, so `bake_supported` is unavailable
-  and `initialize()` makes an authenticated `/supported` call.
+  and `initialize()` makes an authenticated `/supported` call. (v1.4.0's
+  `supported_json` later removed that call; see below.)
 - Follow-up: read the nearest Secrets Manager replica, chosen by the execution
   region (`AWS_REGION`) from a static map with the ARN's region as fallback —
   only where the per-fetch latency logs show it is worth it. The IAM grant
@@ -176,6 +179,91 @@ keyed facilitators get their own `type` when needed.
   per-IP limits cannot be relied on.
 - Plan-time `/supported` for CDP needs a JWT-signing step, not a plain
   `data "http"` (not done; this is what keeps `bake_supported` off for CDP).
+
+### v1.3 – v1.5 — shipped
+
+- **v1.3.0 — Signed Offers & Receipts** (`offer_receipt`, default off). The
+  edge signs an offer per `accepts[]` entry and a receipt into
+  `PAYMENT-RESPONSE`. The module signs only; the consumer hosts the DID
+  document.
+- **v1.4.0 — `supported_json`.** The facilitator's `/supported` supplied as
+  operator config, so a keyed facilitator (CDP) also skips the cold-start call
+  without the unauthenticated plan-time fetch.
+- **v1.5.0 — `secret_replica_reads`.** Read the facilitator and signing-key
+  secrets from a Secrets Manager replica in the execution region first, with
+  the ARN's region as fallback.
+- **v1.5.x — hardening fixes.** See Security hardening below.
+
+## Security hardening
+
+Findings from a threat-model pass of the module (Dec 2026). Direction, not
+commitments, like the rest of this file. What the module can enforce itself is
+listed separately from what only the consumer's distribution can.
+
+### Shipped
+
+- **Non-canonical request paths are rejected** before route matching (v1.5.4):
+  encoded dot / slash / percent / backslash, dot-segments, `//` and control
+  characters get a 400. The edge, the route table and the origin must agree on
+  which resource a request names; accepting only canonical paths removes the
+  need to guess how every hop interprets an unusual one.
+- **`PAYMENT-SIGNATURE` is no longer forwarded to the origin** after
+  verification (v1.5.5).
+- **A failed settlement no longer returns thrown-error text** in the 402
+  (v1.5.7). The facilitator's `errorReason` is returned as `details` only when
+  it is a short machine code; free-form text, including `errorMessage`, stays
+  in the logs.
+- **Supply chain.** CI rebuilds `assets/edge/index.js` from `handler/` and
+  fails if the committed bundle differs, so the minified bundle every consumer
+  deploys has to match the reviewed source. Actions and release
+  tooling are pinned, the workflow token is read-only by default with per-job
+  grants, Dependabot proposes action updates, and `CODEOWNERS` covers the
+  bundle, handler, IAM and release paths.
+
+### In review
+
+- **Explicit signer identity (2.0.0, breaking).** `signer_did` and `signer_kid`
+  lose their Cloudless defaults and are required when `offer_receipt` is
+  enabled, so a deployment cannot advertise an identity it does not control.
+
+### Known limits
+
+These follow from the verify → forward → settle design and are stated so they
+are not mistaken for guarantees.
+
+- **Origin work is not payment-bound until settlement.** Verify is a read-only
+  preflight, so concurrent requests carrying one valid authorization each reach
+  the origin; only one settles, the rest get a 402 and no content. Keep paid
+  origins cheap or idempotent, and put a rate-based rule on the paid behavior.
+  A short-lived nonce reservation would close this, but needs state the edge
+  does not have (see Vision).
+- **Settlement runs on any origin status below 400**, including 3xx, 304 and
+  responses to `HEAD` / `OPTIONS`. Settling on `2xx` only is under
+  consideration. It changes
+  what a payer is charged for, so it needs a flag or a major version rather
+  than a silent default change.
+- **The signed payment payload travels to the origin** inside
+  `x-x402-pending-settlement`, because origin-response has no other channel to
+  it. The authorization is bound to `pay_to`, so it cannot redirect funds, but
+  anyone who can read origin logs could submit it first. Open design question:
+  seal the header with a key from Secrets Manager so the origin cannot read it,
+  without adding edge state.
+- **The facilitator is a single trusted party** for verify and settle. Multiple
+  facilitators with fallback (follow-up step 2) improve availability, not trust.
+
+### Consumer responsibilities
+
+The module cannot enforce these on a distribution it does not own:
+
+- Attach the module's cache policy (`Managed-CachingDisabled`) to every paid
+  behavior. Origin-request only runs on a cache miss, so a cached paid response
+  is served without verification.
+- Make the origin reachable only through CloudFront (origin access control, VPC
+  origin, or a secret header). A public origin bypasses the gate.
+- Cover every paid method and path pattern with a behavior that carries the
+  associations. A route key with a verb leaves the other methods unpaid.
+- Prefer `supported_json` (reviewed, committed) to `bake_supported`, which
+  bakes an unauthenticated plan-time fetch into every edge replica.
 
 ## Considered, not committed
 
