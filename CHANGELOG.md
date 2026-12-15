@@ -1,3 +1,7 @@
+## <small>1.5.8 (2026-12-15)</small>
+
+* docs(roadmap): record v1.3-v1.5 and the security hardening work (#34) ([7695d90](https://github.com/ql4b/terraform-aws-x402-edge/commit/7695d90)), closes [#34](https://github.com/ql4b/terraform-aws-x402-edge/issues/34)
+
 ## <small>1.5.7 (2026-12-15)</small>
 
 * fix: do not return thrown-error text in the settlement-failed 402 (#32) ([557f213](https://github.com/ql4b/terraform-aws-x402-edge/commit/557f213)), closes [#32](https://github.com/ql4b/terraform-aws-x402-edge/issues/32)
