@@ -10,4 +10,7 @@ sort:
 
 settings:
   hide-empty: true
+  # Show provider constraints, not the versions resolved in a local lock file,
+  # so dependency bumps do not change README.md.
+  lockfile: false
   read-comments: true

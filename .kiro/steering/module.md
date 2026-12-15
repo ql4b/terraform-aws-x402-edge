@@ -64,7 +64,15 @@ providers). Validation and guard changes get an `expect_failures` run.
   `docs/…`).
 - Conventional Commits drive semantic-release: `feat:` minor, `fix:` / `docs:`
   / `perf:` patch, `!` or `BREAKING CHANGE:` major. No manual tags.
-- CI pushes a `docs: auto-update terraform-docs` commit after merge, which
-  itself cuts a patch release.
+- CI never pushes to `main`. The Docs job regenerates the terraform-docs
+  section of `README.md` on the PR and commits it to the PR branch, so the
+  README is current when the PR merges. Do not hand-edit between the
+  `BEGIN_TF_DOCS` / `END_TF_DOCS` markers. To run it locally, use the
+  `terraform_docs_version` pinned in the shared workflow.
+- Release notes live in GitHub Releases; there is no committed `CHANGELOG.md`.
+  Do not add the `@semantic-release/changelog` or `git` plugins back: the
+  shared CI fails if they are present.
+- CI is the shared `ql4b/.github` `terraform-module-ci.yml`, called from
+  `.github/workflows/release.yml` pinned by commit SHA.
 - Handler dependencies are pinned exactly in `handler/package.json`; bump them
   deliberately and rebuild the bundle.

@@ -23,10 +23,7 @@ plugins:
             section: Performance Improvements
           - type: docs
             section: Documentation
-  - - "@semantic-release/changelog"
-    - changelogFile: CHANGELOG.md
+  # Release notes go to GitHub Releases only. Nothing is committed back to the
+  # branch (no changelog/git plugins), so a ruleset requiring PRs on main does
+  # not block releases. The shared CI fails if those plugins come back.
   - - "@semantic-release/github"
-  - - "@semantic-release/git"
-    - assets:
-        - CHANGELOG.md
-      message: "chore(release): ${nextRelease.version} [skip ci]\n\n${nextRelease.notes}"
