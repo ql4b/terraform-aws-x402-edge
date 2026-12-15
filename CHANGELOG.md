@@ -1,3 +1,15 @@
+## <small>1.5.8 (2026-12-15)</small>
+
+* docs(roadmap): record v1.3-v1.5 and the security hardening work (#34) ([7695d90](https://github.com/ql4b/terraform-aws-x402-edge/commit/7695d90)), closes [#34](https://github.com/ql4b/terraform-aws-x402-edge/issues/34)
+
+## <small>1.5.7 (2026-12-15)</small>
+
+* fix: do not return thrown-error text in the settlement-failed 402 (#32) ([557f213](https://github.com/ql4b/terraform-aws-x402-edge/commit/557f213)), closes [#32](https://github.com/ql4b/terraform-aws-x402-edge/issues/32)
+* ci: add CODEOWNERS for the bundle, handler, IAM and release path (#30) ([7f26e6f](https://github.com/ql4b/terraform-aws-x402-edge/commit/7f26e6f)), closes [#30](https://github.com/ql4b/terraform-aws-x402-edge/issues/30)
+* ci: add Dependabot for GitHub Actions (#29) ([cf9225d](https://github.com/ql4b/terraform-aws-x402-edge/commit/cf9225d)), closes [#29](https://github.com/ql4b/terraform-aws-x402-edge/issues/29)
+* ci: pin actions and release tooling, scope token permissions per job (#28) ([c18a368](https://github.com/ql4b/terraform-aws-x402-edge/commit/c18a368)), closes [#28](https://github.com/ql4b/terraform-aws-x402-edge/issues/28)
+* ci: verify the committed edge bundle matches a clean build of handler/ (#27) ([a9ff34e](https://github.com/ql4b/terraform-aws-x402-edge/commit/a9ff34e)), closes [#27](https://github.com/ql4b/terraform-aws-x402-edge/issues/27)
+
 ## <small>1.5.6 (2026-11-26)</small>
 
 * fix: carry only the receipt declaration to settlement (restores receipt tx hash) (#26) ([0fccd03](https://github.com/ql4b/terraform-aws-x402-edge/commit/0fccd03)), closes [#26](https://github.com/ql4b/terraform-aws-x402-edge/issues/26)
