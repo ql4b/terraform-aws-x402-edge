@@ -694,3 +694,103 @@ run "secret_replica_reads_rendered_when_on" {
     error_message = "secret_replica_reads = true must render secretReplicaReads in config.json."
   }
 }
+
+# --- settle_on_status ---
+
+run "settle_on_status_default_renders_nothing" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(jsondecode(output.config_json)), "settleStatuses")
+    error_message = "settle_on_status = null (default) must render no settleStatuses key, keeping the below-400 behavior."
+  }
+}
+
+run "settle_on_status_2xx_preset" {
+  command = plan
+
+  variables {
+    settle_on_status = ["2xx"]
+  }
+
+  assert {
+    condition     = jsonencode(jsondecode(output.config_json).settleStatuses) == jsonencode([[200, 299]])
+    error_message = "The 2xx preset must render [[200, 299]]."
+  }
+}
+
+run "settle_on_status_preset_status_and_range" {
+  command = plan
+
+  variables {
+    settle_on_status = ["2xx", "302", "300-301"]
+  }
+
+  assert {
+    condition     = jsonencode(jsondecode(output.config_json).settleStatuses) == jsonencode([[200, 299], [302, 302], [300, 301]])
+    error_message = "Presets, single statuses and ranges must render as [low, high] pairs in input order."
+  }
+}
+
+run "settle_on_status_3xx_preset" {
+  command = plan
+
+  variables {
+    settle_on_status = ["3xx"]
+  }
+
+  assert {
+    condition     = jsonencode(jsondecode(output.config_json).settleStatuses) == jsonencode([[300, 399]])
+    error_message = "The 3xx preset must render [[300, 399]]."
+  }
+}
+
+run "settle_on_status_rejects_4xx" {
+  command = plan
+
+  variables {
+    settle_on_status = ["404"]
+  }
+
+  expect_failures = [var.settle_on_status]
+}
+
+run "settle_on_status_rejects_range_into_4xx" {
+  command = plan
+
+  variables {
+    settle_on_status = ["200-404"]
+  }
+
+  expect_failures = [var.settle_on_status]
+}
+
+run "settle_on_status_rejects_unknown_preset" {
+  command = plan
+
+  variables {
+    settle_on_status = ["4xx"]
+  }
+
+  expect_failures = [var.settle_on_status]
+}
+
+run "settle_on_status_rejects_reversed_range" {
+  command = plan
+
+  variables {
+    settle_on_status = ["299-200"]
+  }
+
+  expect_failures = [var.settle_on_status]
+}
+
+run "settle_on_status_rejects_empty_list" {
+  command = plan
+
+  variables {
+    settle_on_status = []
+  }
+
+  expect_failures = [var.settle_on_status]
+}

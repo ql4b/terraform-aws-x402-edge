@@ -112,7 +112,7 @@
       "id": "181668d6-df19-5b0f-b0e7-f3560b80d734",
       "numericId": 13,
       "status": "mitigationIdentified",
-      "content": "Under consideration: settle on 2xx only (issue #35)",
+      "content": "Set settle_on_status (v2.1.0), e.g. 2xx only, to match what the origin returns; it cannot include 4xx or 5xx. A paid HEAD still settles",
       "displayOrder": 13,
       "metadata": []
     },
@@ -602,18 +602,18 @@
       "numericId": 13,
       "threatSource": "payer or origin",
       "prerequisites": "on a paid route",
-      "threatAction": "get a 3xx, 304, HEAD or OPTIONS response that still counts as success",
+      "threatAction": "get a 3xx, 304 or other non-content response that still counts as success",
       "threatImpact": "payment taken for a response without content",
       "impactedGoal": [],
       "impactedAssets": [
         "paid content"
       ],
-      "statement": "A payer or origin on a paid route can get a 3xx, 304, HEAD or OPTIONS response that still counts as success, which leads to payment taken for a response without content",
+      "statement": "A payer or origin on a paid route can get a 3xx, 304 or other non-content response that still counts as success, which leads to payment taken for a response without content",
       "displayOrder": 13,
       "status": "threatIdentified",
       "tags": [
         "TM-13",
-        "open"
+        "consumer"
       ],
       "metadata": [
         {

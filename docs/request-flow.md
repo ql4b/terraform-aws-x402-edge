@@ -144,7 +144,7 @@ sequenceDiagram
 
 ## Phase 4 - Settle
 
-Settlement happens only if the origin answered below 400, so a failing origin never charges the client. A failure at settle time (including an error thrown while settling) returns a 402 `Settlement failed` that replaces the origin's response, and the client is not charged. The body carries the facilitator's `errorReason` as `details` only when it is a short machine code (for example `insufficient_funds`); free-form text, including the facilitator's `errorMessage` and the message of any thrown error, is written to the logs and never returned to the client.
+Settlement happens only if the origin answered below 400, so a failing origin never charges the client. `settle_on_status` can narrow that to the statuses you list (for example `2xx` only, so a redirect does not charge); it can never include a 4xx or 5xx. A failure at settle time (including an error thrown while settling) returns a 402 `Settlement failed` that replaces the origin's response, and the client is not charged. The body carries the facilitator's `errorReason` as `details` only when it is a short machine code (for example `insufficient_funds`); free-form text, including the facilitator's `errorMessage` and the message of any thrown error, is written to the logs and never returned to the client.
 
 ```mermaid
 sequenceDiagram

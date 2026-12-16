@@ -21,8 +21,10 @@ covers what a change to the module must not break, and how to check it.
   header list always starts with it; `forwarded_headers` only adds to it. Keep
   the policy free of the Host header (S3 + OAC origins break with it).
 - **Settle only on origin success.** Origin-response settles only when the
-  origin status is `< 400`; the pending-settlement header is stripped on every
-  incoming request so a client cannot inject it.
+  origin status is `< 400`; `settle_on_status` may narrow that set but never
+  extend it to 4xx/5xx (enforced in `variables.tf` and again in
+  `handler/src/lib/settle-status.ts`). The pending-settlement header is
+  stripped on every incoming request so a client cannot inject it.
 - **Facilitator secrets are referenced, never embedded.** `facilitator_auth`
   puts only the secret ARN in `config.json`; the value is fetched at runtime
   (`handler/src/lib/credentials.ts`) and never logged. A credentials failure at

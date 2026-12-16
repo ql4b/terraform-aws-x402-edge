@@ -3,7 +3,8 @@
 #
 # Two Lambda@Edge functions from one generic bundle (assets/edge/index.js):
 #   - origin-request:  verify the payment, or return a 402 challenge
-#   - origin-response: settle only if the origin returned < 400
+#   - origin-response: settle only if the origin returned < 400 (optionally
+#     narrowed to the statuses in settle_on_status)
 #
 # The module does not own a distribution. It outputs the associations and
 # policies a consumer attaches to its own cache behaviors, so the origin
@@ -103,6 +104,7 @@ locals {
     var.public_host == null ? {} : { publicHost = var.public_host },
     local.baked_supported == null ? {} : { supported = local.baked_supported },
     var.secret_replica_reads ? { secretReplicaReads = true } : {},
+    local.settle_status_ranges == null ? {} : { settleStatuses = local.settle_status_ranges },
     var.facilitator_auth == null ? {} : {
       facilitatorAuth = {
         type            = var.facilitator_auth.type
@@ -129,6 +131,24 @@ locals {
   )
 
   edge_config_json = jsonencode(local.edge_config)
+}
+
+# settle_on_status → inclusive [low, high] ranges for the handler. Presets are
+# resolved here so the handler only checks numbers. Null renders no key, so
+# the default (settle on any status below 400) leaves config.json unchanged.
+locals {
+  settle_status_presets = {
+    "2xx" = [200, 299]
+    "3xx" = [300, 399]
+  }
+
+  settle_status_ranges = var.settle_on_status == null ? null : [
+    for s in var.settle_on_status : (
+      contains(keys(local.settle_status_presets), s) ? local.settle_status_presets[s] :
+      length(split("-", s)) == 2 ? [tonumber(split("-", s)[0]), tonumber(split("-", s)[1])] :
+      [tonumber(s), tonumber(s)]
+    )
+  ]
 }
 
 data "archive_file" "edge" {

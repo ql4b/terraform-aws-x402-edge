@@ -86,6 +86,54 @@ variable "routes" {
   }
 }
 
+variable "settle_on_status" {
+  type        = list(string)
+  description = <<-EOT
+    Origin statuses that settle a verified payment. Null (default) settles on
+    any origin status below 400, which is the behavior of every earlier release.
+    Settlement never happens on 4xx or 5xx; this setting can only narrow the set.
+
+    Each entry is a preset or a status:
+      - `"2xx"` (200-299) or `"3xx"` (300-399);
+      - a single status, e.g. `"302"`;
+      - an inclusive range, e.g. `"200-204"`.
+    All values must be between 100 and 399.
+
+    Choose by what your origin returns on a paid route:
+      - `["2xx"]` when a redirect or `304` from the origin is not delivery, for
+        example an ALB auth or HTTP-to-HTTPS redirect, an S3 website folder
+        redirect, or a framework's trailing-slash or login redirect;
+      - `["2xx", "302"]` when the origin delivers by redirecting to the
+        content, for example a short-lived signed URL;
+      - leave null to keep settling on any status below 400.
+
+    2xx still includes `204` (no body) and `206` (partial content, so each range
+    request is a separate payment); list exact statuses if that matters. The
+    status is the only signal: a load balancer's `200` maintenance page settles.
+  EOT
+  default     = null
+
+  validation {
+    condition     = var.settle_on_status == null || length(coalesce(var.settle_on_status, [])) > 0
+    error_message = "settle_on_status must list at least one preset or status, or be null for the default (any status below 400)."
+  }
+
+  validation {
+    condition = var.settle_on_status == null || alltrue([
+      for s in coalesce(var.settle_on_status, []) : can(regex("^(2xx|3xx|[1-3][0-9][0-9]|[1-3][0-9][0-9]-[1-3][0-9][0-9])$", s))
+    ])
+    error_message = "settle_on_status entries must be \"2xx\", \"3xx\", a status such as \"302\", or a range such as \"200-204\", all between 100 and 399. Settlement never happens on 4xx or 5xx."
+  }
+
+  validation {
+    condition = var.settle_on_status == null || alltrue([
+      for s in coalesce(var.settle_on_status, []) :
+      !can(regex("^[0-9]+-[0-9]+$", s)) || try(tonumber(split("-", s)[0]) <= tonumber(split("-", s)[1]), false)
+    ])
+    error_message = "settle_on_status ranges must be written low-high, e.g. \"200-204\"."
+  }
+}
+
 variable "facilitator_auth" {
   type = object({
     type              = string                # "cdp" (Coinbase CDP API key)

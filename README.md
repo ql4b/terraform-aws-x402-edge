@@ -29,7 +29,7 @@ APIs, not retrofits), a separate module. See the ROADMAP.
 ## Features
 
 - **Plugs into any distribution** — outputs `lambda_function_associations` for your own `ordered_cache_behavior` blocks
-- **Verify, then settle on success** — origin-request verifies the payment or returns `402`; origin-response settles only when the origin answered `< 400`, so clients are not charged for failures
+- **Verify, then settle on success** — origin-request verifies the payment or returns `402`; origin-response settles only when the origin answered `< 400` (or only the statuses you list in `settle_on_status`), so clients are not charged for failures
 - **No edge build step** — the handler bundle ships prebuilt; your config is rendered to `config.json` and added to the deployment zip at plan time
 - **Config changes are plain applies** — changing a price, payee or route publishes a new function version
 - **Safe defaults enforced** — CachingDisabled for paid behaviors and an origin request policy that forwards `payment-signature`
@@ -110,11 +110,30 @@ viewer -> CloudFront (paid behavior, CachingDisabled)
                               valid payment        -> forward to origin
             origin           : your backend, unchanged
             origin-response : origin < 400         -> settle, add PAYMENT-RESPONSE
+                              (settle_on_status set: only the listed statuses)
                               origin >= 400        -> pass through, no charge
 ```
 
 A client that already knows the terms may send `PAYMENT-SIGNATURE` on its first
 request; the `402` round trip is optional.
+
+### Which origin statuses settle
+
+By default a verified payment settles on any origin status below `400`. The
+status is the only signal the edge has that the paid content was delivered, and
+what it means depends on your origin. `settle_on_status` narrows the set; it can
+never include a `4xx` or `5xx`.
+
+| Your origin on a paid route | Set |
+|---|---|
+| Can redirect or return `304` without delivering: ALB auth or HTTP-to-HTTPS redirects, an S3 website folder redirect, a framework's trailing-slash or login redirect, ETag middleware | `["2xx"]` |
+| Delivers by redirecting to the content, e.g. a short-lived signed URL | `["2xx", "302"]` (the status your origin uses) |
+| Returns only `200` with a body, e.g. a Lambda Function URL you control | leave null, or `["200"]` to be exact |
+
+Things `2xx` still includes: `204` (no body), `206` (partial content, so each
+range request is a separate payment), and any `200` an intermediary generates,
+such as a load balancer maintenance page. List exact statuses or ranges
+(`"200-204"`) if those matter.
 
 ```mermaid
 sequenceDiagram
@@ -494,6 +513,7 @@ cd handler && npm ci && npm run typecheck && npm run build
 | <a name="input_regex_replace_chars"></a> [regex\_replace\_chars](#input\_regex\_replace\_chars) | Terraform regular expression (regex) string.<br/>Characters matching the regex will be removed from the ID elements.<br/>If not set, `"/[^a-zA-Z0-9-]/"` is used to remove all characters other than hyphens, letters and digits. | `string` | `null` | no |
 | <a name="input_runtime"></a> [runtime](#input\_runtime) | Node.js runtime for both edge functions. The bundled handler targets Node.js 22. | `string` | `"nodejs22.x"` | no |
 | <a name="input_secret_replica_reads"></a> [secret\_replica\_reads](#input\_secret\_replica\_reads) | Read the Secrets Manager secrets (`facilitator_auth`, `offer_receipt`) from a<br/>replica in the region the edge function is executing in, falling back to the<br/>region in the secret ARN. Lambda@Edge runs near the viewer, so without a<br/>replica a cold container far from the secret pays a cross-region round trip<br/>(~1.2 s measured eu-central-1 to us-east-1, versus ~0.5 s in-region).<br/><br/>Default false: reads go to the ARN's region only. Turn it on only after you<br/>have added Secrets Manager replicas for the edge regions you serve; with no<br/>replica the extra attempt only adds a fast failed call before the fallback.<br/>A failed replica read is logged and the replica is skipped for 15 minutes<br/>in that container, so a missing replica costs one failed call, not one per<br/>refresh.<br/>Replicas share the secret's name and ARN suffix, so the existing IAM grant<br/>(any region) already covers them. A secret encrypted with a customer<br/>managed KMS key needs `kms:Decrypt` on the replica's key too.<br/><br/>Rotation: replicas sync from the primary; a value read from a replica can<br/>briefly lag a rotation. Credentials still expire after `cache_ttl_seconds`. | `bool` | `false` | no |
+| <a name="input_settle_on_status"></a> [settle\_on\_status](#input\_settle\_on\_status) | Origin statuses that settle a verified payment. Null (default) settles on<br/>any origin status below 400, which is the behavior of every earlier release.<br/>Settlement never happens on 4xx or 5xx; this setting can only narrow the set.<br/><br/>Each entry is a preset or a status:<br/>  - `"2xx"` (200-299) or `"3xx"` (300-399);<br/>  - a single status, e.g. `"302"`;<br/>  - an inclusive range, e.g. `"200-204"`.<br/>All values must be between 100 and 399.<br/><br/>Choose by what your origin returns on a paid route:<br/>  - `["2xx"]` when a redirect or `304` from the origin is not delivery, for<br/>    example an ALB auth or HTTP-to-HTTPS redirect, an S3 website folder<br/>    redirect, or a framework's trailing-slash or login redirect;<br/>  - `["2xx", "302"]` when the origin delivers by redirecting to the<br/>    content, for example a short-lived signed URL;<br/>  - leave null to keep settling on any status below 400.<br/><br/>2xx still includes `204` (no body) and `206` (partial content, so each range<br/>request is a separate payment); list exact statuses if that matters. The<br/>status is the only signal: a load balancer's `200` maintenance page settles. | `list(string)` | `null` | no |
 | <a name="input_stage"></a> [stage](#input\_stage) | ID element. Usually used to indicate role, e.g. 'prod', 'staging', 'source', 'build', 'test', 'deploy', 'release' | `string` | `null` | no |
 | <a name="input_supported_json"></a> [supported\_json](#input\_supported\_json) | Operator-supplied facilitator `/supported` response, as a JSON string,<br/>written into config.json so the edge functions do not call `GET /supported`<br/>on cold start. Unlike `bake_supported` there is no plan-time HTTP request,<br/>so it works with an authenticated facilitator (`facilitator_auth`).<br/><br/>Pass the response body you fetched yourself, or trim it to the kinds this<br/>deployment uses, e.g.<br/>`jsonencode({ kinds = [{ x402Version = 2, scheme = "exact", network = "eip155:8453" }], extensions = [], signers = {} })`.<br/>It must contain a non-empty `kinds` array.<br/><br/>Staleness is the trade: the value is a deploy-time snapshot. If the<br/>facilitator later stops advertising the configured network/scheme, verify<br/>fails at request time until you update this value and apply — the 402<br/>challenge is unaffected. Mutually exclusive with `bake_supported`. | `string` | `null` | no |
 | <a name="input_tags"></a> [tags](#input\_tags) | Additional tags (e.g. `{'BusinessUnit': 'XYZ'}`).<br/>Neither the tag keys nor the tag values will be modified by this module. | `map(string)` | `{}` | no |
