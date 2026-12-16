@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   ci:
-    uses: ql4b/.github/.github/workflows/terraform-module-ci.yml@fb77e7268095b0fc63f2e8587999e97af911cded # main
+    uses: ql4b/.github/.github/workflows/terraform-module-ci.yml@e43c8630d97cdd8b135c1a26d15641fbc2e1ad64 # ci/docs-commit-by-sha
     permissions:
       contents: write # docs commit on PR branches; release tag
       issues: write # semantic-release comments
