@@ -12,6 +12,7 @@ import * as Signature from 'ox/Signature';
 import { createCdpFacilitatorConfig } from './cdp-auth';
 import { createSecretSource, CredentialsUnavailableError } from './credentials';
 import { offerReceiptDeclaration } from './settlement-context';
+import type { StatusRange } from './settle-status';
 
 /**
  * Pre-fetched facilitator `/supported` response, typed as exactly what the
@@ -91,6 +92,12 @@ export interface X402ServerConfig {
    * falling back to the ARN's home region (see credentials.ts `readReplicas`).
    */
   secretReplicaReads?: boolean;
+  /**
+   * Origin statuses that settle a verified payment, as inclusive [low, high]
+   * ranges below 400 (see settle-status.ts). Absent ⇒ any status below 400.
+   * Consumed by the middleware in origin-response, not by the server.
+   */
+  settleStatuses?: StatusRange[];
   /**
    * Optional pre-fetched facilitator `/supported` response, baked into
    * config.json at plan time. When present, the server does not call the

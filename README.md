@@ -29,7 +29,7 @@ APIs, not retrofits), a separate module. See the ROADMAP.
 ## Features
 
 - **Plugs into any distribution** — outputs `lambda_function_associations` for your own `ordered_cache_behavior` blocks
-- **Verify, then settle on success** — origin-request verifies the payment or returns `402`; origin-response settles only when the origin answered `< 400`, so clients are not charged for failures
+- **Verify, then settle on success** — origin-request verifies the payment or returns `402`; origin-response settles only when the origin answered `< 400` (or only the statuses you list in `settle_on_status`), so clients are not charged for failures
 - **No edge build step** — the handler bundle ships prebuilt; your config is rendered to `config.json` and added to the deployment zip at plan time
 - **Config changes are plain applies** — changing a price, payee or route publishes a new function version
 - **Safe defaults enforced** — CachingDisabled for paid behaviors and an origin request policy that forwards `payment-signature`
@@ -110,11 +110,30 @@ viewer -> CloudFront (paid behavior, CachingDisabled)
                               valid payment        -> forward to origin
             origin           : your backend, unchanged
             origin-response : origin < 400         -> settle, add PAYMENT-RESPONSE
+                              (settle_on_status set: only the listed statuses)
                               origin >= 400        -> pass through, no charge
 ```
 
 A client that already knows the terms may send `PAYMENT-SIGNATURE` on its first
 request; the `402` round trip is optional.
+
+### Which origin statuses settle
+
+By default a verified payment settles on any origin status below `400`. The
+status is the only signal the edge has that the paid content was delivered, and
+what it means depends on your origin. `settle_on_status` narrows the set; it can
+never include a `4xx` or `5xx`.
+
+| Your origin on a paid route | Set |
+|---|---|
+| Can redirect or return `304` without delivering: ALB auth or HTTP-to-HTTPS redirects, an S3 website folder redirect, a framework's trailing-slash or login redirect, ETag middleware | `["2xx"]` |
+| Delivers by redirecting to the content, e.g. a short-lived signed URL | `["2xx", "302"]` (the status your origin uses) |
+| Returns only `200` with a body, e.g. a Lambda Function URL you control | leave null, or `["200"]` to be exact |
+
+Things `2xx` still includes: `204` (no body), `206` (partial content, so each
+range request is a separate payment), and any `200` an intermediary generates,
+such as a load balancer maintenance page. List exact statuses or ranges
+(`"200-204"`) if those matter.
 
 ```mermaid
 sequenceDiagram

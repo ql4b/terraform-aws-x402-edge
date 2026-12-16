@@ -34,6 +34,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RoutesConfig } from '@x402/core/server';
 import type { FacilitatorAuthConfig, OfferReceiptEdgeConfig, SupportedResponse } from './lib/server';
+import { parseSettleStatuses, type StatusRange } from './lib/settle-status';
 
 export interface EdgeConfig {
   /** x402 facilitator base URL. */
@@ -66,6 +67,11 @@ export interface EdgeConfig {
    * region first, falling back to the ARN's home region. Absent ⇒ home region.
    */
   secretReplicaReads?: boolean;
+  /**
+   * Optional: origin statuses that settle a verified payment, as inclusive
+   * [low, high] ranges, all below 400. Absent ⇒ any status below 400 settles.
+   */
+  settleStatuses?: StatusRange[];
   /** Payment-gated routes (x402 RoutesConfig). */
   routes: RoutesConfig;
 }
@@ -101,6 +107,13 @@ function loadConfig(): EdgeConfig {
   }
   if (c.secretReplicaReads !== undefined && typeof c.secretReplicaReads !== 'boolean') {
     throw new Error('x402 edge: config.json "secretReplicaReads" must be a boolean');
+  }
+  if (c.settleStatuses !== undefined) {
+    try {
+      c.settleStatuses = parseSettleStatuses(c.settleStatuses);
+    } catch (err) {
+      throw new Error(`x402 edge: config.json ${(err as Error).message}`);
+    }
   }
   if (c.facilitatorAuth !== undefined) {
     const a = c.facilitatorAuth as Partial<FacilitatorAuthConfig>;
@@ -149,4 +162,5 @@ export const SUPPORTED = CONFIG.supported;
 export const FACILITATOR_AUTH = CONFIG.facilitatorAuth;
 export const OFFER_RECEIPT = CONFIG.offerReceipt;
 export const SECRET_REPLICA_READS = CONFIG.secretReplicaReads;
+export const SETTLE_STATUSES = CONFIG.settleStatuses;
 export const ROUTES: RoutesConfig = CONFIG.routes;

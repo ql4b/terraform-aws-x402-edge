@@ -107,7 +107,7 @@ distribution is built), **Accepted** (a property of the design, documented),
 | TM-10 | Error responses leak internal detail: hosts, ARNs, facilitator text (Information disclosure) | Mitigated (v1.5.7) | The `402` carries the facilitator's reason only as a short machine code; other text goes to logs. |
 | TM-11 | One valid payment replayed in concurrent requests: each reaches the origin, one settles (Denial of service / cost) | Accepted | Verify is a read-only check, so origin work is not payment-bound until settlement. The other requests get a `402` and no content. Keep paid origins cheap or idempotent; add a rate-based rule. |
 | TM-12 | The payer moves funds between verify and settle (Tampering) | Accepted | Settlement fails, so no content is released; the origin work is lost. |
-| TM-13 | Settlement on a `3xx`, `304`, `HEAD` or `OPTIONS` response (Repudiation) | Open | The module settles on any status below `400`. Settling on `2xx` only is under consideration ([#35](https://github.com/ql4b/terraform-aws-x402-edge/issues/35)). |
+| TM-13 | Settlement on a `3xx`, `304` or other non-content response (Repudiation) | Consumer (v2.1.0) | By default the module settles on any status below `400`. `settle_on_status` narrows it, e.g. `2xx` only, or `2xx` plus the redirect an origin uses to deliver; it cannot include `4xx` or `5xx`. Choose by what the origin returns (README: Which origin statuses settle). A paid `HEAD` (`200`, no body) still settles; not addressed. |
 | TM-14 | The signed payment travels to the origin and can be read from origin logs and submitted first (Information disclosure) | Open | Bound to `pay_to`, so funds cannot be redirected. Keeping it away from the origin is an open design question ([#36](https://github.com/ql4b/terraform-aws-x402-edge/issues/36)). |
 | TM-15 | The facilitator returns a false result or withholds settlement (Spoofing) | Accepted | The facilitator is a trusted party by design; choose it deliberately and prefer an authenticated one. |
 | TM-16 | A poisoned plan-time `/supported` response is baked into every replica (Tampering) | Consumer | `bake_supported` fetches without authentication at plan time. Prefer `supported_json`, reviewed and committed. |
@@ -138,3 +138,4 @@ possible but not built. See [ROADMAP.md](ROADMAP.md).
 ## Changes to this document
 
 - **2026-12 (v2.0.0):** initial version.
+- **2026-12 (v2.1.0):** TM-13 moves from Open to Consumer (`settle_on_status`).

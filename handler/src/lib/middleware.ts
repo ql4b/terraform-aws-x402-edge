@@ -13,6 +13,7 @@ import {
 import { isCanonicalRequestPath } from './request-path';
 import { PENDING_SETTLEMENT_HEADER, prepareVerifiedRequestForOrigin } from './forward';
 import { buildPendingSettlement, settlementDeclaredExtensions } from './settlement-context';
+import { shouldSettle } from './settle-status';
 
 /**
  * x402 middleware for Lambda@Edge — verify on origin-request, settle on
@@ -205,9 +206,15 @@ export function createX402Middleware(config: X402ServerConfig) {
     const status = parseInt(response.status, 10);
     console.log('x402 origin-response:', request.uri, 'status:', status);
 
-    // Only settle if the origin succeeded — customer not charged for failures.
-    if (status >= 400) {
-      console.log('Origin failed, skipping settlement - customer not charged');
+    // Only settle if the origin succeeded (below 400, optionally narrowed by
+    // settleStatuses): the customer is not charged for failures, nor for
+    // statuses the operator excluded (for example redirects).
+    if (!shouldSettle(status, config.settleStatuses)) {
+      console.log(
+        status >= 400
+          ? 'Origin failed, skipping settlement - customer not charged'
+          : 'Origin status not in settleStatuses, skipping settlement - customer not charged'
+      );
       return { type: MiddlewareResultType.CONTINUE, response };
     }
 

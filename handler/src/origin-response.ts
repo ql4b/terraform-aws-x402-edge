@@ -1,13 +1,14 @@
 /**
  * Origin Response Lambda@Edge handler.
  *
- * Settles the x402 payment only if the origin returned success (status < 400),
- * so the client is not charged for failed requests.
+ * Settles the x402 payment only if the origin returned success (status < 400,
+ * optionally narrowed by `settle_on_status`), so the client is not charged for
+ * failed requests.
  */
 
 import type { CloudFrontResponseEvent, CloudFrontResponseResult } from 'aws-lambda';
 import { createX402Middleware, MiddlewareResultType, type LambdaEdgeResponse } from './lib';
-import { FACILITATOR_URL, ROUTES, PUBLIC_HOST, SUPPORTED, FACILITATOR_AUTH, OFFER_RECEIPT, SECRET_REPLICA_READS } from './config';
+import { FACILITATOR_URL, ROUTES, PUBLIC_HOST, SUPPORTED, FACILITATOR_AUTH, OFFER_RECEIPT, SECRET_REPLICA_READS, SETTLE_STATUSES } from './config';
 
 const x402 = createX402Middleware({
   facilitatorUrl: FACILITATOR_URL,
@@ -19,6 +20,8 @@ const x402 = createX402Middleware({
   facilitatorAuth: FACILITATOR_AUTH,
   offerReceipt: OFFER_RECEIPT,
   secretReplicaReads: SECRET_REPLICA_READS,
+  // Which origin statuses settle (below 400 when unset); only used here.
+  settleStatuses: SETTLE_STATUSES,
 });
 
 export const handler = async (
