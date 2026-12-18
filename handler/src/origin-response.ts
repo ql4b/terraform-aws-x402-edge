@@ -6,7 +6,8 @@
  * failed requests.
  */
 
-import type { CloudFrontResponseEvent, CloudFrontResponseResult } from 'aws-lambda';
+import type { CloudFrontResponseEvent, CloudFrontResponseResult, Context } from 'aws-lambda';
+import { settleDeadlineMs } from './lib/deadline';
 import { createX402Middleware, MiddlewareResultType, type LambdaEdgeResponse } from './lib';
 import { FACILITATOR_URL, ROUTES, PUBLIC_HOST, SUPPORTED, FACILITATOR_AUTH, OFFER_RECEIPT, SECRET_REPLICA_READS, SETTLE_STATUSES } from './config';
 
@@ -25,12 +26,16 @@ const x402 = createX402Middleware({
 });
 
 export const handler = async (
-  event: CloudFrontResponseEvent
+  event: CloudFrontResponseEvent,
+  context?: Context
 ): Promise<CloudFrontResponseResult | LambdaEdgeResponse> => {
   const request = event.Records[0].cf.request;
   const response = event.Records[0].cf.response;
 
-  const result = await x402.processOriginResponse(request, response);
+  const result = await x402.processOriginResponse(request, response, {
+    // Answer before the Lambda timeout kills the function (see lib/deadline.ts).
+    settleDeadlineMs: settleDeadlineMs(context?.getRemainingTimeInMillis?.()),
+  });
 
   if (result.type === MiddlewareResultType.RESPOND) {
     return result.response; // Settlement failed — 402 error
