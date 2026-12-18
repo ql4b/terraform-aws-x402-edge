@@ -112,6 +112,7 @@ distribution is built), **Accepted** (a property of the design, documented),
 | TM-15 | The facilitator returns a false result or withholds settlement (Spoofing) | Accepted | The facilitator is a trusted party by design; choose it deliberately and prefer an authenticated one. |
 | TM-16 | A poisoned plan-time `/supported` response is baked into every replica (Tampering) | Consumer | `bake_supported` fetches without authentication at plan time. Prefer `supported_json`, reviewed and committed. |
 | TM-17 | Floods of invalid payments exhaust the facilitator's quota or edge capacity (Denial of service) | Consumer | Add a rate-based AWS WAF rule on paid behaviors. |
+| TM-18 | The settle call does not answer, so the payer may have paid and received nothing (Repudiation) | Mitigated | The settle call has a deadline below the function timeout; on expiry the buyer gets a `504` with `settlement: "unknown"`, never a `402` that invites a second payment. With `settlement_reconcile` (EIP-3009 only) the handler reads `authorizationState` on-chain and releases the response when the authorization was spent. Residual: with it off, or for Permit2 and ERC-7710, the transfer can still land after the `504` and the payer gets no response. A client must reconcile before paying again. |
 
 ## Consumer responsibilities
 
@@ -139,3 +140,4 @@ possible but not built. See [ROADMAP.md](ROADMAP.md).
 
 - **2026-12 (v2.0.0):** initial version.
 - **2026-12 (v2.1.0):** TM-13 moves from Open to Consumer (`settle_on_status`).
+- **2026-12:** TM-18 added (settlement outcome unknown after the deadline).

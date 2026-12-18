@@ -794,3 +794,126 @@ run "settle_on_status_rejects_empty_list" {
 
   expect_failures = [var.settle_on_status]
 }
+
+# --- settlement_reconcile (opt-in chain check for an unknown settle outcome) ---
+
+run "settlement_reconcile_default_renders_nothing" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(jsondecode(output.config_json)), "settlementReconcile")
+    error_message = "settlement_reconcile = null (default) must render no settlementReconcile key."
+  }
+}
+
+run "settlement_reconcile_disabled_renders_nothing" {
+  command = plan
+
+  variables {
+    settlement_reconcile = {
+      enabled = false
+      rpc_url = "https://mainnet.base.org"
+    }
+  }
+
+  assert {
+    condition     = !contains(keys(jsondecode(output.config_json)), "settlementReconcile")
+    error_message = "A disabled settlement_reconcile must render no settlementReconcile key."
+  }
+}
+
+run "settlement_reconcile_enabled_renders_config" {
+  command = plan
+
+  variables {
+    timeout = 10
+    settlement_reconcile = {
+      enabled    = true
+      rpc_url    = "https://mainnet.base.org"
+      timeout_ms = 2500
+    }
+  }
+
+  assert {
+    condition     = jsondecode(output.config_json).settlementReconcile.rpcUrl == "https://mainnet.base.org"
+    error_message = "settlementReconcile.rpcUrl must carry rpc_url."
+  }
+
+  assert {
+    condition     = jsondecode(output.config_json).settlementReconcile.timeoutMs == 2500
+    error_message = "settlementReconcile.timeoutMs must carry timeout_ms."
+  }
+}
+
+run "settlement_reconcile_timeout_ms_defaults_to_2000" {
+  command = plan
+
+  variables {
+    timeout = 10
+    settlement_reconcile = {
+      enabled = true
+      rpc_url = "https://mainnet.base.org"
+    }
+  }
+
+  assert {
+    condition     = jsondecode(output.config_json).settlementReconcile.timeoutMs == 2000
+    error_message = "timeout_ms must default to 2000."
+  }
+}
+
+run "settlement_reconcile_requires_rpc_url_when_enabled" {
+  command = plan
+
+  variables {
+    timeout = 10
+    settlement_reconcile = {
+      enabled = true
+    }
+  }
+
+  expect_failures = [var.settlement_reconcile]
+}
+
+run "settlement_reconcile_rejects_http_rpc_url" {
+  command = plan
+
+  variables {
+    timeout = 10
+    settlement_reconcile = {
+      enabled = true
+      rpc_url = "http://mainnet.base.org"
+    }
+  }
+
+  expect_failures = [var.settlement_reconcile]
+}
+
+run "settlement_reconcile_rejects_out_of_range_timeout_ms" {
+  command = plan
+
+  variables {
+    timeout = 10
+    settlement_reconcile = {
+      enabled    = true
+      rpc_url    = "https://mainnet.base.org"
+      timeout_ms = 9000
+    }
+  }
+
+  expect_failures = [var.settlement_reconcile]
+}
+
+run "settlement_reconcile_needs_room_in_the_function_timeout" {
+  command = plan
+
+  variables {
+    timeout = 5 # default; 2000 ms reconcile + 4.5 s of margin does not fit
+    settlement_reconcile = {
+      enabled = true
+      rpc_url = "https://mainnet.base.org"
+    }
+  }
+
+  expect_failures = [aws_lambda_function.edge]
+}

@@ -16,6 +16,8 @@ import { PENDING_SETTLEMENT_HEADER, prepareVerifiedRequestForOrigin } from './fo
 import { buildPendingSettlement, settlementDeclaredExtensions } from './settlement-context';
 import { shouldSettle } from './settle-status';
 import { SettlementTimeoutError, withDeadline } from './deadline';
+import { reconcileEip3009 } from './reconcile';
+import { encodePaymentResponseHeader } from '@x402/core/http';
 
 /**
  * x402 middleware for Lambda@Edge — verify on origin-request, settle on
@@ -195,6 +197,65 @@ export function createX402Middleware(config: X402ServerConfig) {
     }
   }
 
+  type Reconciled =
+    | { type: 'released'; result: OriginResponseResult }
+    | { type: 'expired' }
+    | { type: 'unknown' };
+
+  /**
+   * Opt-in chain check for an unknown settle outcome (see reconcile.ts). When the
+   * authorization was spent on-chain it releases the origin's response with a
+   * PAYMENT-RESPONSE naming the transaction. `expired` means the authorization
+   * can never settle. Anything else, including a failed check, is `unknown`.
+   */
+  async function reconcileUnknown(
+    paymentData: any,
+    response: CloudFrontResponse,
+    uri: string
+  ): Promise<Reconciled> {
+    const cfg = config.settlementReconcile;
+    if (!cfg || !paymentData) return { type: 'unknown' };
+    try {
+      const r = await reconcileEip3009({
+        payload: paymentData.payload,
+        requirements: paymentData.requirements,
+        rpcUrl: cfg.rpcUrl,
+        timeoutMs: cfg.timeoutMs,
+      });
+      if (r.state === 'settled') {
+        console.log('x402 origin-response reconciled on-chain: settled', r.transaction, uri);
+        const network = String(paymentData.requirements?.network ?? '');
+        response.headers['payment-response'] = [
+          {
+            key: 'PAYMENT-RESPONSE',
+            value: encodePaymentResponseHeader({
+              success: true,
+              transaction: r.transaction,
+              network,
+              payer: r.payer,
+            } as Parameters<typeof encodePaymentResponseHeader>[0]),
+          },
+        ];
+        response.headers['x-x402-settlement'] = [{ key: 'x-x402-settlement', value: 'reconciled' }];
+        return { type: 'released', result: { type: MiddlewareResultType.CONTINUE, response } };
+      }
+      console.error('x402 origin-response reconcile:', r.state, 'reason' in r ? r.reason : '', uri);
+      return r.state === 'expired' ? { type: 'expired' } : { type: 'unknown' };
+    } catch (err) {
+      console.error('x402 origin-response reconcile failed:', err);
+      return { type: 'unknown' };
+    }
+  }
+
+  async function releaseIfSettledOnChain(
+    paymentData: any,
+    response: CloudFrontResponse,
+    uri: string
+  ): Promise<OriginResponseResult | null> {
+    const r = await reconcileUnknown(paymentData, response, uri);
+    return r.type === 'released' ? r.result : null;
+  }
+
   async function processOriginResponse(
     request: CloudFrontRequest,
     response: CloudFrontResponse,
@@ -221,8 +282,9 @@ export function createX402Middleware(config: X402ServerConfig) {
       return { type: MiddlewareResultType.CONTINUE, response };
     }
 
+    let paymentData: any;
     try {
-      const paymentData = JSON.parse(
+      paymentData = JSON.parse(
         Buffer.from(pendingSettlement, 'base64').toString('utf-8')
       );
 
@@ -271,6 +333,11 @@ export function createX402Middleware(config: X402ServerConfig) {
         // operators: it can change between facilitators and releases and must
         // stay in the logs.
         console.error('Settlement failed:', settlement.errorReason, settlement.errorMessage);
+        if (settlement.errorReason === 'settlement_pending') {
+          // Non-terminal: the transfer may still confirm. Ask the chain.
+          const released = await releaseIfSettledOnChain(paymentData, response, request.uri);
+          if (released) return released;
+        }
         return {
           type: MiddlewareResultType.RESPOND,
           response: toLambdaResponse(
@@ -281,7 +348,20 @@ export function createX402Middleware(config: X402ServerConfig) {
         };
       }
     } catch (error) {
+      const reconciled = await reconcileUnknown(paymentData, response, request.uri);
+      if (reconciled.type === 'released') return reconciled.result;
       if (error instanceof SettlementTimeoutError) {
+        if (reconciled.type === 'expired') {
+          console.error('x402 origin-response settlement timeout: authorization expired unspent', request.uri);
+          return {
+            type: MiddlewareResultType.RESPOND,
+            response: toLambdaResponse(
+              402,
+              { 'Content-Type': 'application/json' },
+              settlementFailedBody('authorization_expired')
+            ),
+          };
+        }
         // The facilitator call is still in flight and may complete: the
         // transfer can land on-chain after this response. Say so (504, not
         // 402) instead of inviting the payer to pay twice.

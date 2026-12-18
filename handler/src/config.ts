@@ -22,6 +22,7 @@
  *                         "signerDid": "did:web:...", "kid": "did:web:...#key-1",
  *                         "includeTxHash": false, "offerValiditySeconds": 300, "cacheTtlSeconds": 300 },  // optional
  *     "secretReplicaReads": true,                   // optional
+ *     "settlementReconcile": { "rpcUrl": "https://...", "timeoutMs": 2000 },  // optional
  *     "routes":         { "<x402 route pattern>": RouteConfig, ... }
  *   }
  *
@@ -33,7 +34,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RoutesConfig } from '@x402/core/server';
-import type { FacilitatorAuthConfig, OfferReceiptEdgeConfig, SupportedResponse } from './lib/server';
+import type { FacilitatorAuthConfig, OfferReceiptEdgeConfig, SettlementReconcileConfig, SupportedResponse } from './lib/server';
 import { parseSettleStatuses, type StatusRange } from './lib/settle-status';
 
 export interface EdgeConfig {
@@ -72,6 +73,12 @@ export interface EdgeConfig {
    * [low, high] ranges, all below 400. Absent ⇒ any status below 400 settles.
    */
   settleStatuses?: StatusRange[];
+  /**
+   * Optional opt-in: on an unknown settle outcome, read the chain over
+   * `rpcUrl` and release the response when the EIP-3009 authorization was
+   * spent. Absent ⇒ off.
+   */
+  settlementReconcile?: SettlementReconcileConfig;
   /** Payment-gated routes (x402 RoutesConfig). */
   routes: RoutesConfig;
 }
@@ -113,6 +120,15 @@ function loadConfig(): EdgeConfig {
       c.settleStatuses = parseSettleStatuses(c.settleStatuses);
     } catch (err) {
       throw new Error(`x402 edge: config.json ${(err as Error).message}`);
+    }
+  }
+  if (c.settlementReconcile !== undefined) {
+    const r = c.settlementReconcile as Partial<SettlementReconcileConfig>;
+    if (!r || typeof r.rpcUrl !== 'string' || !r.rpcUrl.startsWith('https://')) {
+      throw new Error('x402 edge: config.json "settlementReconcile.rpcUrl" must be an https URL');
+    }
+    if (typeof r.timeoutMs !== 'number' || !(r.timeoutMs >= 500 && r.timeoutMs <= 5000)) {
+      throw new Error('x402 edge: config.json "settlementReconcile.timeoutMs" must be between 500 and 5000');
     }
   }
   if (c.facilitatorAuth !== undefined) {
@@ -163,4 +179,5 @@ export const FACILITATOR_AUTH = CONFIG.facilitatorAuth;
 export const OFFER_RECEIPT = CONFIG.offerReceipt;
 export const SECRET_REPLICA_READS = CONFIG.secretReplicaReads;
 export const SETTLE_STATUSES = CONFIG.settleStatuses;
+export const SETTLEMENT_RECONCILE = CONFIG.settlementReconcile;
 export const ROUTES: RoutesConfig = CONFIG.routes;

@@ -70,6 +70,13 @@ export interface OfferReceiptEdgeConfig {
 /**
  * Configuration for creating an x402 server.
  */
+export interface SettlementReconcileConfig {
+  /** HTTPS JSON-RPC endpoint of the settlement network. */
+  rpcUrl: string;
+  /** Total time budget for the chain reads, in milliseconds. */
+  timeoutMs: number;
+}
+
 export interface X402ServerConfig {
   /** Facilitator URL (e.g. 'https://x402.org/facilitator') */
   facilitatorUrl: string;
@@ -98,6 +105,13 @@ export interface X402ServerConfig {
    * Consumed by the middleware in origin-response, not by the server.
    */
   settleStatuses?: StatusRange[];
+  /**
+   * Opt-in: when the settle outcome is unknown (deadline, error, or pending),
+   * read the chain to see whether the EIP-3009 authorization was spent, and
+   * release the response if it was (see reconcile.ts). Absent ⇒ off.
+   * Consumed by the middleware in origin-response, not by the server.
+   */
+  settlementReconcile?: SettlementReconcileConfig;
   /**
    * Optional pre-fetched facilitator `/supported` response, baked into
    * config.json at plan time. When present, the server does not call the

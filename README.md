@@ -183,6 +183,63 @@ next to the generic handler (`assets/edge/index.js`). The handler fails at cold
 start if the config is missing or invalid, rather than serving the origin
 unpaid. Inspect the rendered file with the `config_json` output.
 
+### When settlement does not answer
+
+Settlement is the last step before the buyer gets the response, and the call to
+the facilitator can stall. After the payment authorization is submitted, a stalled
+or failed request is not the same as a failed payment: the transfer may already be
+on-chain. The handler therefore bounds the settle call by a deadline derived from
+the function `timeout` (the remaining time minus a margin) and answers with a
+defined result instead of letting the runtime kill the function (which CloudFront
+turns into an unexplained `503`).
+
+| Outcome of the settle call | Buyer gets | Charged? |
+|---|---|---|
+| Settled | the origin's response and `PAYMENT-RESPONSE` | yes |
+| Failed (terminal) | `402 Settlement failed` | no |
+| No answer by the deadline | `504` with `{"settlement": "unknown"}` and `x-x402-settlement: unknown` | unknown |
+
+The `504` is deliberately not a `402`: a `402` tells the payer to pay again for a
+payment that may already have settled. Clients must treat the outcome as unknown
+and reconcile on-chain before paying again.
+
+Raise `timeout` (default 5 s) if your facilitator is slow; origin triggers allow up
+to 30 s.
+
+#### Chain reconciliation (`settlement_reconcile`, opt-in)
+
+For EIP-3009 payments (USDC) the chain can settle the question. With
+`settlement_reconcile.enabled = true`, an unknown outcome (a deadline, an error
+thrown while settling, or a `settlement_pending` result) triggers a read-only
+check on the asset contract over your `rpc_url`:
+
+- `authorizationState(from, nonce)` is `true` and an `AuthorizationUsed` log names
+  the transaction: the transfer happened exactly as signed, so the origin's
+  response is released with a `PAYMENT-RESPONSE` carrying that transaction and an
+  `x-x402-settlement: reconciled` header;
+- it is `false` and `validBefore` is well past: the authorization can never settle,
+  so the buyer gets a `402` and may pay again;
+- anything else (RPC failure, `false` but still valid, a payload that is not
+  EIP-3009) stays unknown: the `504` above.
+
+```hcl
+module "x402_edge" {
+  # ...
+  timeout = 10 # must be >= settlement_reconcile.timeout_ms + 4.5 s
+
+  settlement_reconcile = {
+    enabled    = true
+    rpc_url    = "https://mainnet.base.org"
+    timeout_ms = 2000
+  }
+}
+```
+
+It sends no transaction and holds no key. The RPC URL is written to `config.json`
+in the bundle, so do not put a secret in it. A receipt from the offer-receipt
+extension is not issued on a reconciled response. Permit2 and ERC-7710 payments
+are not reconciled.
+
 ## Facilitators
 
 Unauthenticated facilitators such as `https://facilitator.payai.network` and
@@ -516,6 +573,7 @@ cd handler && npm ci && npm run typecheck && npm run build
 | <a name="input_runtime"></a> [runtime](#input\_runtime) | Node.js runtime for both edge functions. The bundled handler targets Node.js 22. | `string` | `"nodejs22.x"` | no |
 | <a name="input_secret_replica_reads"></a> [secret\_replica\_reads](#input\_secret\_replica\_reads) | Read the Secrets Manager secrets (`facilitator_auth`, `offer_receipt`) from a<br/>replica in the region the edge function is executing in, falling back to the<br/>region in the secret ARN. Lambda@Edge runs near the viewer, so without a<br/>replica a cold container far from the secret pays a cross-region round trip<br/>(~1.2 s measured eu-central-1 to us-east-1, versus ~0.5 s in-region).<br/><br/>Default false: reads go to the ARN's region only. Turn it on only after you<br/>have added Secrets Manager replicas for the edge regions you serve; with no<br/>replica the extra attempt only adds a fast failed call before the fallback.<br/>A failed replica read is logged and the replica is skipped for 15 minutes<br/>in that container, so a missing replica costs one failed call, not one per<br/>refresh.<br/>Replicas share the secret's name and ARN suffix, so the existing IAM grant<br/>(any region) already covers them. A secret encrypted with a customer<br/>managed KMS key needs `kms:Decrypt` on the replica's key too.<br/><br/>Rotation: replicas sync from the primary; a value read from a replica can<br/>briefly lag a rotation. Credentials still expire after `cache_ttl_seconds`. | `bool` | `false` | no |
 | <a name="input_settle_on_status"></a> [settle\_on\_status](#input\_settle\_on\_status) | Origin statuses that settle a verified payment. Null (default) settles on<br/>any origin status below 400, which is the behavior of every earlier release.<br/>Settlement never happens on 4xx or 5xx; this setting can only narrow the set.<br/><br/>Each entry is a preset or a status:<br/>  - `"2xx"` (200-299) or `"3xx"` (300-399);<br/>  - a single status, e.g. `"302"`;<br/>  - an inclusive range, e.g. `"200-204"`.<br/>All values must be between 100 and 399.<br/><br/>Choose by what your origin returns on a paid route:<br/>  - `["2xx"]` when a redirect or `304` from the origin is not delivery, for<br/>    example an ALB auth or HTTP-to-HTTPS redirect, an S3 website folder<br/>    redirect, or a framework's trailing-slash or login redirect;<br/>  - `["2xx", "302"]` when the origin delivers by redirecting to the<br/>    content, for example a short-lived signed URL;<br/>  - leave null to keep settling on any status below 400.<br/><br/>2xx still includes `204` (no body) and `206` (partial content, so each range<br/>request is a separate payment); list exact statuses if that matters. The<br/>status is the only signal: a load balancer's `200` maintenance page settles. | `list(string)` | `null` | no |
+| <a name="input_settlement_reconcile"></a> [settlement\_reconcile](#input\_settlement\_reconcile) | Opt-in recovery for an UNKNOWN settlement outcome. Null (default) keeps<br/>today's behavior: when the settle call hits its deadline, the buyer gets a<br/>`504` with `settlement: "unknown"`.<br/><br/>With `enabled = true`, origin-response asks the chain before answering. For<br/>an EIP-3009 payment (USDC) it reads `authorizationState(from, nonce)` on the<br/>asset contract over `rpc_url`:<br/>  - spent, with a matching `AuthorizationUsed` log: the transfer happened,<br/>    so the origin's response is released with a `PAYMENT-RESPONSE` naming<br/>    the transaction and an `x-x402-settlement: reconciled` header;<br/>  - unspent and `validBefore` long past: it can never settle, so the buyer<br/>    gets a `402` and may pay again;<br/>  - anything else (RPC failure, unspent but still valid): stays unknown (`504`).<br/><br/>Applies to a settle timeout, an error thrown while settling, and a<br/>`settlement_pending` result. Only EIP-3009 payments are reconciled; Permit2<br/>and ERC-7710 stay unknown. Read-only: no key, no transaction. A receipt from<br/>the offer-receipt extension is not issued on a reconciled response.<br/><br/>`rpc_url` must be https and is baked into config.json, so use an endpoint<br/>without a secret in the URL, or accept that it is readable in the bundle. The<br/>edge function's own `timeout` must leave room: it has to be at least<br/>`timeout_ms` + 4.5 seconds (1.5 s response margin + 3 s for the settle call). | <pre>object({<br/>    enabled    = optional(bool, false)  # master opt-in switch<br/>    rpc_url    = optional(string)       # HTTPS JSON-RPC endpoint of the settlement network<br/>    timeout_ms = optional(number, 2000) # total budget for the chain reads<br/>  })</pre> | `null` | no |
 | <a name="input_stage"></a> [stage](#input\_stage) | ID element. Usually used to indicate role, e.g. 'prod', 'staging', 'source', 'build', 'test', 'deploy', 'release' | `string` | `null` | no |
 | <a name="input_supported_json"></a> [supported\_json](#input\_supported\_json) | Operator-supplied facilitator `/supported` response, as a JSON string,<br/>written into config.json so the edge functions do not call `GET /supported`<br/>on cold start. Unlike `bake_supported` there is no plan-time HTTP request,<br/>so it works with an authenticated facilitator (`facilitator_auth`).<br/><br/>Pass the response body you fetched yourself, or trim it to the kinds this<br/>deployment uses, e.g.<br/>`jsonencode({ kinds = [{ x402Version = 2, scheme = "exact", network = "eip155:8453" }], extensions = [], signers = {} })`.<br/>It must contain a non-empty `kinds` array.<br/><br/>Staleness is the trade: the value is a deploy-time snapshot. If the<br/>facilitator later stops advertising the configured network/scheme, verify<br/>fails at request time until you update this value and apply — the 402<br/>challenge is unaffected. Mutually exclusive with `bake_supported`. | `string` | `null` | no |
 | <a name="input_tags"></a> [tags](#input\_tags) | Additional tags (e.g. `{'BusinessUnit': 'XYZ'}`).<br/>Neither the tag keys nor the tag values will be modified by this module. | `map(string)` | `{}` | no |
