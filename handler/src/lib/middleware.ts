@@ -8,12 +8,14 @@ import {
   isUndecodablePayment,
   withErrorMessage,
   settlementFailedBody,
+  settlementTimeoutBody,
   UNDECODABLE_PAYMENT_ERROR,
 } from './payment-errors';
 import { isCanonicalRequestPath } from './request-path';
 import { PENDING_SETTLEMENT_HEADER, prepareVerifiedRequestForOrigin } from './forward';
 import { buildPendingSettlement, settlementDeclaredExtensions } from './settlement-context';
 import { shouldSettle } from './settle-status';
+import { SettlementTimeoutError, withDeadline } from './deadline';
 
 /**
  * x402 middleware for Lambda@Edge — verify on origin-request, settle on
@@ -195,7 +197,8 @@ export function createX402Middleware(config: X402ServerConfig) {
 
   async function processOriginResponse(
     request: CloudFrontRequest,
-    response: CloudFrontResponse
+    response: CloudFrontResponse,
+    options: { settleDeadlineMs?: number } = {}
   ): Promise<OriginResponseResult> {
     const pendingSettlement = request.headers[PENDING_SETTLEMENT_HEADER]?.[0]?.value;
 
@@ -240,16 +243,19 @@ export function createX402Middleware(config: X402ServerConfig) {
           paymentData.distributionDomain ?? '',
           config.publicHost
         );
-        settlement = await server.processSettlement(
-          paymentData.payload,
-          paymentData.requirements,
-          declaredExtensions,
-          { request: { adapter, path: adapter.getPath(), method: adapter.getMethod() } }
+        settlement = await withDeadline(
+          server.processSettlement(
+            paymentData.payload,
+            paymentData.requirements,
+            declaredExtensions,
+            { request: { adapter, path: adapter.getPath(), method: adapter.getMethod() } }
+          ),
+          options.settleDeadlineMs
         );
       } else {
-        settlement = await server.processSettlement(
-          paymentData.payload,
-          paymentData.requirements
+        settlement = await withDeadline(
+          server.processSettlement(paymentData.payload, paymentData.requirements),
+          options.settleDeadlineMs
         );
       }
 
@@ -275,6 +281,20 @@ export function createX402Middleware(config: X402ServerConfig) {
         };
       }
     } catch (error) {
+      if (error instanceof SettlementTimeoutError) {
+        // The facilitator call is still in flight and may complete: the
+        // transfer can land on-chain after this response. Say so (504, not
+        // 402) instead of inviting the payer to pay twice.
+        console.error('x402 origin-response settlement timeout:', error.message, request.uri);
+        return {
+          type: MiddlewareResultType.RESPOND,
+          response: toLambdaResponse(
+            504,
+            { 'Content-Type': 'application/json', 'x-x402-settlement': 'unknown' },
+            settlementTimeoutBody()
+          ),
+        };
+      }
       console.error('x402 origin-response settlement error:', error);
       return {
         type: MiddlewareResultType.RESPOND,

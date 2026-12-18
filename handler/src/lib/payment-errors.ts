@@ -43,6 +43,21 @@ export function settlementFailedBody(reason?: unknown): { error: string; details
 }
 
 /**
+ * Body of the 504 returned when the settle call does not finish before its
+ * deadline. The payment may or may not have settled, so this is deliberately not
+ * a 402: a 402 tells the payer to pay again. `settlement: "unknown"` is the
+ * machine-readable signal; the payer should check the chain before retrying.
+ */
+export function settlementTimeoutBody(): { error: string; settlement: 'unknown'; message: string } {
+  return {
+    error: 'Settlement timed out',
+    settlement: 'unknown',
+    message:
+      'The payment may have been settled. Do not pay again before checking the chain for your transfer; the request can be retried once its status is known.',
+  };
+}
+
+/**
  * Replace the generic `error` in a 402's PAYMENT-REQUIRED header. The response
  * body is derived from that header, so one change covers both. Returns the
  * headers unchanged if the header is absent or cannot be re-encoded.
