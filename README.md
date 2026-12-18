@@ -9,6 +9,8 @@ It does not create or own a distribution: you attach its outputs to the cache
 behaviors you want to charge for, and the origin behind them (S3, ALB, Lambda
 Function URL, anything) stays unaware of payments.
 
+Companion post: [One Request, One Price: x402 and the Payment Layer HTTP Never Shipped](https://cloudless.sh/log/x402-one-request-one-price/) on the cloudless blog: what x402 is for, the live reference implementation, and how this module adds it to a CloudFront distribution.
+
 ## What this is — and is not
 
 This module **retrofits** x402 onto resources you already serve through
@@ -553,3 +555,5 @@ Versions, release notes and upgrade notes for breaking changes are on the
 ## License
 
 Apache 2.0 — see [LICENCE](LICENCE) for details.
+
+<img src="https://ql4b.net/p.gif?s=readme&i=terraform-aws-x402-edge" width="1" height="1" alt="">
