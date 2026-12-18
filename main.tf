@@ -301,7 +301,7 @@ resource "aws_lambda_function" "edge" {
     # Reconcile reserves its time budget inside the function timeout; too small a
     # timeout would leave the settle call itself almost no time.
     precondition {
-      condition     = !try(var.settlement_reconcile.enabled, false) || var.timeout * 1000 >= var.settlement_reconcile.timeout_ms + 4500
+      condition     = !try(var.settlement_reconcile.enabled, false) || try(var.timeout * 1000 >= var.settlement_reconcile.timeout_ms + 4500, false)
       error_message = "settlement_reconcile needs timeout >= settlement_reconcile.timeout_ms + 4.5 seconds, so the settle call still has time. Raise var.timeout or lower settlement_reconcile.timeout_ms."
     }
   }
