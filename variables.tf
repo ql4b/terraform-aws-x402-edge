@@ -399,3 +399,47 @@ variable "timeout" {
     error_message = "timeout must be between 1 and 30 seconds for origin-request/origin-response Lambda@Edge functions."
   }
 }
+
+variable "settlement_reconcile" {
+  type = object({
+    enabled    = optional(bool, false)  # master opt-in switch
+    rpc_url    = optional(string)       # HTTPS JSON-RPC endpoint of the settlement network
+    timeout_ms = optional(number, 2000) # total budget for the chain reads
+  })
+  description = <<-EOT
+    Opt-in recovery for an UNKNOWN settlement outcome. Null (default) keeps
+    today's behavior: when the settle call hits its deadline, the buyer gets a
+    `504` with `settlement: "unknown"`.
+
+    With `enabled = true`, origin-response asks the chain before answering. For
+    an EIP-3009 payment (USDC) it reads `authorizationState(from, nonce)` on the
+    asset contract over `rpc_url`:
+      - spent, with a matching `AuthorizationUsed` log: the transfer happened,
+        so the origin's response is released with a `PAYMENT-RESPONSE` naming
+        the transaction and an `x-x402-settlement: reconciled` header;
+      - unspent and `validBefore` long past: it can never settle, so the buyer
+        gets a `402` and may pay again;
+      - anything else (RPC failure, unspent but still valid): stays unknown (`504`).
+
+    Applies to a settle timeout, an error thrown while settling, and a
+    `settlement_pending` result. Only EIP-3009 payments are reconciled; Permit2
+    and ERC-7710 stay unknown. Read-only: no key, no transaction. A receipt from
+    the offer-receipt extension is not issued on a reconciled response.
+
+    `rpc_url` must be https and is baked into config.json, so use an endpoint
+    without a secret in the URL, or accept that it is readable in the bundle. The
+    edge function's own `timeout` must leave room: it has to be at least
+    `timeout_ms` + 4.5 seconds (1.5 s response margin + 3 s for the settle call).
+  EOT
+  default     = null
+
+  validation {
+    condition     = var.settlement_reconcile == null || !try(var.settlement_reconcile.enabled, false) || try(startswith(var.settlement_reconcile.rpc_url, "https://") && length(var.settlement_reconcile.rpc_url) > 8, false)
+    error_message = "settlement_reconcile.rpc_url is required and must be an https URL when settlement_reconcile.enabled = true."
+  }
+
+  validation {
+    condition     = var.settlement_reconcile == null || try(var.settlement_reconcile.timeout_ms >= 500 && var.settlement_reconcile.timeout_ms <= 5000, false)
+    error_message = "settlement_reconcile.timeout_ms must be between 500 and 5000."
+  }
+}

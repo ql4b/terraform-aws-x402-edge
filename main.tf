@@ -105,6 +105,12 @@ locals {
     local.baked_supported == null ? {} : { supported = local.baked_supported },
     var.secret_replica_reads ? { secretReplicaReads = true } : {},
     local.settle_status_ranges == null ? {} : { settleStatuses = local.settle_status_ranges },
+    !try(var.settlement_reconcile.enabled, false) ? {} : {
+      settlementReconcile = {
+        rpcUrl    = var.settlement_reconcile.rpc_url
+        timeoutMs = var.settlement_reconcile.timeout_ms
+      }
+    },
     var.facilitator_auth == null ? {} : {
       facilitatorAuth = {
         type            = var.facilitator_auth.type
@@ -290,6 +296,15 @@ resource "aws_lambda_function" "edge" {
   tags = module.this.tags
 
   depends_on = [terraform_data.region_guard]
+
+  lifecycle {
+    # Reconcile reserves its time budget inside the function timeout; too small a
+    # timeout would leave the settle call itself almost no time.
+    precondition {
+      condition     = !try(var.settlement_reconcile.enabled, false) || var.timeout * 1000 >= var.settlement_reconcile.timeout_ms + 4500
+      error_message = "settlement_reconcile needs timeout >= settlement_reconcile.timeout_ms + 4.5 seconds, so the settle call still has time. Raise var.timeout or lower settlement_reconcile.timeout_ms."
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
