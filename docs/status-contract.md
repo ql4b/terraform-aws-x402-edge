@@ -10,6 +10,7 @@ Which HTTP status and which x402 headers a client gets on a paid route, for ever
 - [Origin](#origin)
 - [Settle](#settle-origin-response)
 - [Settle failure codes](#settle-failure-codes)
+- [Decided](#decided)
 - [Open decisions](#open-decisions)
 - [Deferred](#deferred)
 
@@ -120,17 +121,20 @@ Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a 
 | `unsupported_scheme` | Facilitator does not support the seller's scheme, after verify accepted it | server side (seller and facilitator disagree) | 500 | permanent until the seller fixes it | Do not re-sign. Report to the seller |
 | `unexpected_settle_error` | Unexpected failure while settling | server side (facilitator) | 502 | unknown | Check the chain before paying again |
 | `settlement_pending` | Broadcast, confirmation not established (the core already retried once) | server side (facilitator) | 402 for now, see [deferred](#deferred) | temporary | Reconcile `transaction` on chain. Do not re-sign |
-| any other code | Not in §9 (facilitator-specific) | unclear | 402, see [open decision 1](#open-decisions) | unknown | |
+| any other code | Not in §9 (facilitator-specific) | unclear | 402, see [decided](#decided) | unknown | |
 
 "Condition" is the temporary-or-permanent statement the body carries: temporary means the same request can succeed later without the client changing anything.
 
 **Caveat: codes are best effort.** A facilitator gas shortfall can surface as a generic error or as a revert that looks like an invalid signature ([docs.x402.org: Facilitator](https://docs.x402.org/core-concepts/facilitator), "Detecting a shortfall behind an ambiguous failure"). Not every facilitator detects it. The mapping follows the code the facilitator returned. It cannot correct a wrong one.
 
+## Decided
+
+- **Unknown codes.** A facilitator-specific code outside §9 does not say which side erred. It defaults to 402, as in the reference, and the handler says so in a comment where the mapping falls through.
+- **Where the status mapping lives.** The core folds transport errors after the settle call into a `success: false` result that looks like a facilitator's answer. The module tells them apart in the core's `onSettleFailure` hook, whose context carries the thrown `error` at the pinned 2.27.0 (`SettleFailureContext.error`). The core's result and headers are read, never rewritten.
+
 ## Open decisions
 
-1. **Unknown codes.** A facilitator-specific code outside §9 does not say which side erred. 402 follows the reference and assumes the client; 502 assumes the server side. Default to 402, or keep an allowlist of client-side codes and send everything else to 502.
-2. **Where the status mapping lives.** Mapping by `errorReason` reads the core's result but does not rewrite it. Transport errors after the settle call are already folded into a `success: false` result by the core and are indistinguishable from a facilitator's answer there; telling them apart needs the core's `onSettleFailure` hook, whose context carries the thrown `error` at the pinned 2.27.0 (`SettleFailureContext.error`), or a wrapper around the facilitator client.
-3. **Body field for the condition.** The name and shape of the temporary-or-permanent statement in 4xx and 5xx bodies (for example `"temporary": true`).
+1. **Body field for the condition.** The name and shape of the temporary-or-permanent statement in 4xx and 5xx bodies (for example `"temporary": true`).
 
 ## Deferred
 
