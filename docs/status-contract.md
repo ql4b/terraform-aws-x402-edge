@@ -23,7 +23,7 @@ The status class follows HTTP semantics (RFC 9110 §15.5, §15.6): it says which
 - **4xx: the client erred.** The request or the payment is the cause, and the client has to change something. `402`: the payment is missing or was not accepted; pay, or fix the payment. `400`: the request is malformed; fix it.
 - **5xx: the server side erred, or cannot perform the request.** The server side is everything behind the paid URL: this module, the facilitator, the chain connection, the seller's configuration. The client did nothing wrong, so re-signing or paying again does not fix it. A 5xx carries no `Retry-After`; the client decides.
 
-Every 4xx and 5xx body explains the error and says whether the condition is temporary or permanent, as RFC 9110 asks of both classes. The body is the server's to define (`specs/transports-v2/http.md`, "Response Body"); the x402 protocol data stays in the headers.
+Bodies explain the error in text. They carry no machine-readable temporary-or-permanent field: the status class, the `errorReason` in `PAYMENT-RESPONSE` and the guidance in this document carry that. The body is the server's to define (`specs/transports-v2/http.md`, "Response Body"); the x402 protocol data stays in the headers.
 
 **`PAYMENT-RESPONSE`, when present, says what happened to the money.** It is the `SettleResponse` produced by `@x402/core`, passed through unchanged.
 
@@ -123,22 +123,25 @@ Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a 
 | `settlement_pending` | Broadcast, confirmation not established (the core already retried once) | server side (facilitator) | 402 for now, see [deferred](#deferred) | temporary | Reconcile `transaction` on chain. Do not re-sign |
 | any other code | Not in §9 (facilitator-specific) | unclear | 402, see [decided](#decided) | unknown | |
 
-"Condition" is the temporary-or-permanent statement the body carries: temporary means the same request can succeed later without the client changing anything.
+"Condition" is guidance for client authors, not something the module sends: temporary means the same request can succeed later without the client changing anything.
 
 **Caveat: codes are best effort.** A facilitator gas shortfall can surface as a generic error or as a revert that looks like an invalid signature ([docs.x402.org: Facilitator](https://docs.x402.org/core-concepts/facilitator), "Detecting a shortfall behind an ambiguous failure"). Not every facilitator detects it. The mapping follows the code the facilitator returned. It cannot correct a wrong one.
 
 ## Decided
 
 - **Unknown codes.** A facilitator-specific code outside §9 does not say which side erred. It defaults to 402, as in the reference, and the handler says so in a comment where the mapping falls through.
-- **Where the status mapping lives.** The core folds transport errors after the settle call into a `success: false` result that looks like a facilitator's answer. The module tells them apart in the core's `onSettleFailure` hook, whose context carries the thrown `error` at the pinned 2.27.0 (`SettleFailureContext.error`). The core's result and headers are read, never rewritten.
+- **Where the status mapping lives.** The core folds transport errors after the settle call into a `success: false` result that looks like a facilitator's answer. The module tells them apart in the core's `onSettleFailure` hook, whose context carries the thrown `error` at the pinned 2.27.0 (`SettleFailureContext.error`): a thrown error arrives as itself (a plain `Error` for a transport failure, `FacilitatorResponseError` for an unusable response), a failure the facilitator returned arrives as a `SettleError` built from the result. The core's result and headers are read, never rewritten.
+- **No condition field in bodies.** RFC 9110 asks error bodies to say whether the condition is temporary or permanent (a SHOULD). The module states it in the error text only. A field would need the condition of every code in the handler, a second table to keep in step with the spec.
 
 ## Open decisions
 
-1. **Body field for the condition.** The name and shape of the temporary-or-permanent statement in 4xx and 5xx bodies (for example `"temporary": true`).
+None.
 
 ## Deferred
 
 **`settlement_pending`** gets its own analysis, together with the parked reconcile design (#44): its status, and whether the module checks the chain before answering. By the rule it is a server-side failure, so a 5xx that still carries the core's `PAYMENT-RESPONSE` with the hash. Until that analysis, it follows the reference: 402 with the core's header, which already carries the hash.
+
+What the core does first (2.27.0): it retries settle once with the identical payload when the outcome is `settlement_pending` with a hash (`settleWithPendingRetry`), relying on the facilitator to reconcile against the broadcast transaction instead of sending a second one. If the retry is still pending it runs the `onSettleFailure` hooks, and a hook may return `{ recovered: true, result }` to turn the failure into a success. That hook is the natural place for a chain check, which keeps the reconcile design inside the core's flow.
 
 ## Upstream candidates
 
