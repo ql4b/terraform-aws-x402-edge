@@ -8,6 +8,7 @@ import {
   isUndecodablePayment,
   withErrorMessage,
   settlementFailedBody,
+  settlementFailedHeaders,
   settlementTimeoutBody,
   UNDECODABLE_PAYMENT_ERROR,
 } from './payment-errors';
@@ -122,7 +123,11 @@ export function createX402Middleware(config: X402ServerConfig) {
 
         case HTTPProcessResultType.PAYMENT_ERROR: {
           // The core reports an undecodable PAYMENT-SIGNATURE as "Payment
-          // required" (it drops the decode error). Say what is actually wrong.
+          // required" (it drops the decode error). That is a malformed request,
+          // not a missing payment: the HTTP transport maps it to 400
+          // (specs/transports-v2/http.md, "Error Handling"). The challenge stays
+          // in the response, with an error that says what is wrong, so the
+          // client can build a valid payment without another round trip.
           const undecodable =
             result.response.status === 402 && isUndecodablePayment(context.paymentHeader);
           console.log(
@@ -135,7 +140,7 @@ export function createX402Middleware(config: X402ServerConfig) {
           return {
             type: MiddlewareResultType.RESPOND,
             response: toLambdaResponse(
-              result.response.status,
+              undecodable ? 400 : result.response.status,
               undecodable
                 ? withErrorMessage(result.response.headers, UNDECODABLE_PAYMENT_ERROR)
                 : result.response.headers,
@@ -221,10 +226,15 @@ export function createX402Middleware(config: X402ServerConfig) {
       return { type: MiddlewareResultType.CONTINUE, response };
     }
 
+    // Network of the matched requirements, for the PAYMENT-RESPONSE header of a
+    // failure that is thrown rather than returned (see settlementFailedHeaders).
+    let network: unknown;
+
     try {
       const paymentData = JSON.parse(
         Buffer.from(pendingSettlement, 'base64').toString('utf-8')
       );
+      network = paymentData?.requirements?.network;
 
       const server = await getServer();
 
@@ -275,7 +285,11 @@ export function createX402Middleware(config: X402ServerConfig) {
           type: MiddlewareResultType.RESPOND,
           response: toLambdaResponse(
             402,
-            { 'Content-Type': 'application/json' },
+            {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
+              ...settlementFailedHeaders(settlement),
+            },
             settlementFailedBody(settlement.errorReason)
           ),
         };
@@ -300,7 +314,13 @@ export function createX402Middleware(config: X402ServerConfig) {
         type: MiddlewareResultType.RESPOND,
         response: toLambdaResponse(
           402,
-          { 'Content-Type': 'application/json' },
+          {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+            // No reason and no transaction: the error is not shown to the
+            // client, so the header carries unexpected_settle_error.
+            ...settlementFailedHeaders({ network }),
+          },
           // The thrown error is logged above, not returned: its message can
           // carry internal hosts, secret ARNs or facilitator response text.
           settlementFailedBody()

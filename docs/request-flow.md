@@ -111,8 +111,12 @@ sequenceDiagram
             Note over OQ: sign a per-request JWT
         end
     end
+    alt PAYMENT-SIGNATURE cannot be decoded (not base64, or not JSON)
+        OQ-->>CF: 400 + PAYMENT-REQUIRED, error says the header is malformed
+        CF-->>C: 400 (nothing is charged, the facilitator is not called)
+    else payment decoded
     OQ->>F: POST /verify
-    alt payment invalid or undecodable
+    alt payment invalid
         F-->>OQ: invalid, with a reason
         OQ-->>CF: 402 with the specific error
         CF-->>C: 402 (nothing is charged)
@@ -121,9 +125,10 @@ sequenceDiagram
         OQ->>CF: forward without PAYMENT-SIGNATURE, + internal x-x402-pending-settlement header
     end
     end
+    end
 ```
 
-With `facilitator_auth`, the key is read at runtime and never stored in the deployment package. If it cannot be read, the request fails closed with a 503 and the origin is never reached. A malformed or invalid payment gets a 402 whose `error` says what was wrong.
+With `facilitator_auth`, the key is read at runtime and never stored in the deployment package. If it cannot be read, the request fails closed with a 503 and the origin is never reached. A `PAYMENT-SIGNATURE` header that cannot be decoded is a malformed request and gets a 400, as the HTTP transport specifies; the response still carries the challenge, with an `error` that says the header is malformed, so the client can build a valid payment. A payment that decodes but is invalid gets a 402 whose `error` says what was wrong.
 
 ## Phase 3 - Origin
 
@@ -144,7 +149,7 @@ sequenceDiagram
 
 ## Phase 4 - Settle
 
-Settlement happens only if the origin answered below 400, so a failing origin never charges the client. `settle_on_status` can narrow that to the statuses you list (for example `2xx` only, so a redirect does not charge); it can never include a 4xx or 5xx. A failure at settle time (including an error thrown while settling) returns a 402 `Settlement failed` that replaces the origin's response, and the client is not charged. The body carries the facilitator's `errorReason` as `details` only when it is a short machine code (for example `insufficient_funds`); free-form text, including the facilitator's `errorMessage` and the message of any thrown error, is written to the logs and never returned to the client.
+Settlement happens only if the origin answered below 400, so a failing origin never charges the client. `settle_on_status` can narrow that to the statuses you list (for example `2xx` only, so a redirect does not charge); it can never include a 4xx or 5xx. A failure at settle time (including an error thrown while settling) returns a 402 `Settlement failed` that replaces the origin's response, and the client is not charged. As the HTTP transport specifies, the 402 carries a `PAYMENT-RESPONSE` header with the failed `SettleResponse` (`success: false`, `errorReason`, `transaction`, `network`, and `payer` when known), so a client can match on the code. `errorReason` is the facilitator's code when it is a short machine code (for example `insufficient_funds`, or `settlement_pending` with the broadcast transaction hash), and `unexpected_settle_error` otherwise; the body carries the same code as `details`. Free-form text, including the facilitator's `errorMessage` and the message of any thrown error, is written to the logs and never returned to the client, in the header or the body.
 
 ```mermaid
 sequenceDiagram
@@ -170,7 +175,7 @@ sequenceDiagram
         B-->>F: confirmed
         alt settlement fails
             F-->>OP: failure
-            OP-->>CF: 402 Settlement failed (replaces the origin response, customer not charged)
+            OP-->>CF: 402 Settlement failed + PAYMENT-RESPONSE (success false, errorReason; replaces the origin response, customer not charged)
             CF-->>C: 402
         else settled
             F-->>OP: settled + transaction hash

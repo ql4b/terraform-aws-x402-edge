@@ -1,4 +1,9 @@
-import { decodePaymentRequiredHeader, decodePaymentSignatureHeader, encodePaymentRequiredHeader } from '@x402/core/http';
+import {
+  decodePaymentRequiredHeader,
+  decodePaymentSignatureHeader,
+  encodePaymentRequiredHeader,
+  encodePaymentResponseHeader,
+} from '@x402/core/http';
 
 /**
  * `@x402/core` treats an undecodable PAYMENT-SIGNATURE header as if no header
@@ -40,6 +45,51 @@ export function settlementFailedBody(reason?: unknown): { error: string; details
     body.details = reason;
   }
   return body;
+}
+
+/**
+ * Spec §9 code for a settlement failure with no usable facilitator code (an
+ * exception, or a reason that is free text).
+ */
+export const UNEXPECTED_SETTLE_ERROR = 'unexpected_settle_error';
+
+/** A transaction hash or payer address: alphanumeric, optionally 0x-prefixed. */
+const SAFE_CHAIN_VALUE = /^(0x)?[A-Za-z0-9]{1,128}$/;
+
+/**
+ * PAYMENT-RESPONSE header for a 402 settlement failure. The HTTP transport
+ * carries the SettleResponse in this header on failure as well as on success
+ * (specs/transports-v2/http.md, "Settlement Response Delivery"), so a client
+ * can match on `errorReason` instead of parsing the body.
+ *
+ * Built here rather than taken from the core's result: the core puts
+ * `errorMessage`, and for some failures the message of a thrown error, into
+ * its header. That text can name internal hosts or secret ARNs. Only a short
+ * machine code goes out (else `unexpected_settle_error`), `errorMessage` is
+ * never set, and `transaction` / `payer` are passed only when they look like
+ * chain values. Returns no header when the network is unknown, since the
+ * SettleResponse requires it.
+ */
+export function settlementFailedHeaders(settlement: {
+  errorReason?: unknown;
+  transaction?: unknown;
+  network?: unknown;
+  payer?: unknown;
+}): Record<string, string> {
+  const { network } = settlement;
+  if (typeof network !== 'string' || !SAFE_SETTLEMENT_REASON.test(network)) return {};
+  const reason = settlementFailedBody(settlement.errorReason).details ?? UNEXPECTED_SETTLE_ERROR;
+  const chainValue = (v: unknown) => (typeof v === 'string' && SAFE_CHAIN_VALUE.test(v) ? v : undefined);
+  const payer = chainValue(settlement.payer);
+  return {
+    'PAYMENT-RESPONSE': encodePaymentResponseHeader({
+      success: false,
+      errorReason: reason,
+      transaction: chainValue(settlement.transaction) ?? '',
+      network: network as `${string}:${string}`,
+      ...(payer ? { payer } : {}),
+    }),
+  };
 }
 
 /**

@@ -109,10 +109,12 @@ ordered_cache_behavior {
 ```text
 viewer -> CloudFront (paid behavior, CachingDisabled)
             origin-request  : no/invalid payment  -> 402 + PAYMENT-REQUIRED
+                              undecodable header  -> 400 + PAYMENT-REQUIRED
                               valid payment        -> forward to origin
             origin           : your backend, unchanged
             origin-response : origin < 400         -> settle, add PAYMENT-RESPONSE
                               (settle_on_status set: only the listed statuses)
+                              settle fails         -> 402 + PAYMENT-RESPONSE (success false)
                               origin >= 400        -> pass through, no charge
 ```
 
