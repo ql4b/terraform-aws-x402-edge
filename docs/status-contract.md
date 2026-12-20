@@ -23,7 +23,7 @@ The status class follows HTTP semantics (RFC 9110 §15.5, §15.6): it says which
 - **4xx: the client erred.** The request or the payment is the cause, and the client has to change something. `402`: the payment is missing or was not accepted; pay, or fix the payment. `400`: the request is malformed; fix it.
 - **5xx: the server side erred, or cannot perform the request.** The server side is everything behind the paid URL: this module, the facilitator, the chain connection, the seller's configuration. The client did nothing wrong, so re-signing or paying again does not fix it. A 5xx carries no `Retry-After`; the client decides.
 
-Bodies explain the error in text. They carry no machine-readable temporary-or-permanent field: the status class, the `errorReason` in `PAYMENT-RESPONSE` and the guidance in this document carry that. The body is the server's to define (`specs/transports-v2/http.md`, "Response Body"); the x402 protocol data stays in the headers.
+Bodies explain the error in short text. They do not say whether the condition is temporary or permanent: the status class, the `errorReason` in `PAYMENT-RESPONSE` and the guidance in this document carry that. The body is the server's to define (`specs/transports-v2/http.md`, "Response Body"); the x402 protocol data stays in the headers.
 
 **`PAYMENT-RESPONSE`, when present, says what happened to the money.** It is the `SettleResponse` produced by `@x402/core`, passed through unchanged.
 
@@ -131,7 +131,7 @@ Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a 
 
 - **Unknown codes.** A facilitator-specific code outside §9 does not say which side erred. It defaults to 402, as in the reference, and the handler says so in a comment where the mapping falls through.
 - **Where the status mapping lives.** The core folds transport errors after the settle call into a `success: false` result that looks like a facilitator's answer. The module tells them apart in the core's `onSettleFailure` hook, whose context carries the thrown `error` at the pinned 2.27.0 (`SettleFailureContext.error`): a thrown error arrives as itself (a plain `Error` for a transport failure, `FacilitatorResponseError` for an unusable response), a failure the facilitator returned arrives as a `SettleError` built from the result. The core's result and headers are read, never rewritten.
-- **No condition field in bodies.** RFC 9110 asks error bodies to say whether the condition is temporary or permanent (a SHOULD). The module states it in the error text only. A field would need the condition of every code in the handler, a second table to keep in step with the spec.
+- **No condition statement in bodies.** RFC 9110 asks error bodies to say whether the condition is temporary or permanent (a SHOULD). The module does not: the status class, the `errorReason` in `PAYMENT-RESPONSE` and this document carry it. A field would need the condition of every code in the handler, a second table to keep in step with the spec.
 
 ## Open decisions
 
