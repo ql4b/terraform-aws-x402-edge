@@ -11,6 +11,7 @@ Which HTTP status and which x402 headers a client gets on a paid route, for ever
 - [Settle](#settle-origin-response)
 - [Settle failure codes](#settle-failure-codes)
 - [Open decisions](#open-decisions)
+- [Deferred](#deferred)
 
 ## The rule
 
@@ -56,7 +57,7 @@ No settle call happens in this phase, so no row carries `PAYMENT-RESPONSE`: noth
 | No `PAYMENT-SIGNATURE` | 402 | `PAYMENT-REQUIRED` | 402 | 402 | |
 | `PAYMENT-SIGNATURE` not base64, or not JSON | 400 | `PAYMENT-REQUIRED` (with the specific `error`) | 402 | 402 | *change*, deviation (spec transport table: malformed payload is 400) |
 | Payment decodes but matches no requirements | 402 | `PAYMENT-REQUIRED` | 402 | 402 | |
-| Facilitator answers verify `isValid: false` | 402 | `PAYMENT-REQUIRED` | 402 | 402 | See [open decision 3](#open-decisions) for server-side codes |
+| Facilitator answers verify `isValid: false` | 402 | `PAYMENT-REQUIRED` | 402 | 402 | See [open decision 1](#open-decisions) for server-side codes |
 | Facilitator credentials cannot be read | 503 | | n/a | 503 + `Retry-After: 5` | *change*: drop `Retry-After` |
 | Facilitator unusable on verify: timeout, invalid JSON, wrong shape (`FacilitatorResponseError`) | 502 | | 502 | 500 | *change* |
 | Other error on verify (module, network) | 500 | | 500 | 500 | |
@@ -79,7 +80,7 @@ The client is not charged in either case. The authorization stays unused and exp
 | `success: false` with no `errorReason` (core fills `Settlement failed`) | 402 | core's | 402 | 402, no header | *change*: header |
 | SDK facilitator timeout (`FacilitatorTimeoutError`) | 502 | none | 502 | 402 | *change*, see [timeouts](#timeouts) |
 | Facilitator response unusable: invalid JSON, wrong shape (`FacilitatorResponseError`) | 502 | none | 502 | 402 | *change* |
-| Module settle deadline reached (the Lambda timeout minus a margin, `handler/src/lib/deadline.ts`) | 502 | none, plus `x-x402-settlement: unknown` | n/a (no deadline) | 504 | *change*: same status as the SDK's timeout, see [timeouts](#timeouts) |
+| Module settle deadline reached (the Lambda timeout minus a margin, `handler/src/lib/deadline.ts`) | 502 | none | n/a (no deadline) | 504 + `x-x402-settlement: unknown` | *change*: same status as the SDK's timeout, see [timeouts](#timeouts); the module-specific header is dropped |
 | Transport error after the settle call was sent: network failure, non-2xx with an unparseable body | 502 | none | 402, with the raw error text as `errorReason` | 402, no header | *change*, deviation: the failure is on the server side, and a 402 tells the client it erred |
 | Module error before the settle call (pending-settlement header unreadable, server init) | 500 | none | 402 | 402 | *change*: nothing was submitted, but the module erred, not the client |
 
@@ -112,8 +113,8 @@ Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a 
 | `invalid_payment_requirements` | The seller's requirements are invalid | server side (seller config) | 500 | permanent until the seller fixes it | Do not re-sign. Report to the seller |
 | `unsupported_scheme` | Facilitator does not support the seller's scheme | server side (seller config) | 500 | permanent until the seller fixes it | Do not re-sign. Report to the seller |
 | `unexpected_settle_error` | Unexpected failure while settling | server side (facilitator) | 502 | unknown | Check the chain before paying again |
-| `settlement_pending` | Broadcast, confirmation not established (the core already retried once) | server side (facilitator) | 502, see [open decision 2](#open-decisions) | temporary | Reconcile `transaction` on chain. Do not re-sign |
-| any other code | Not in §9 (facilitator-specific) | unclear | 402, see [open decision 4](#open-decisions) | unknown | |
+| `settlement_pending` | Broadcast, confirmation not established (the core already retried once) | server side (facilitator) | 402 for now, see [deferred](#deferred) | temporary | Reconcile `transaction` on chain. Do not re-sign |
+| any other code | Not in §9 (facilitator-specific) | unclear | 402, see [open decision 2](#open-decisions) | unknown | |
 
 "Condition" is the temporary-or-permanent statement the body carries: temporary means the same request can succeed later without the client changing anything.
 
@@ -121,11 +122,14 @@ Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a 
 
 ## Open decisions
 
-1. **`x-x402-settlement: unknown`.** The module-specific header on its own deadline predates this contract, which already reads "no `PAYMENT-RESPONSE` after a settle call" as unknown. Keep it for existing consumers, or drop it.
-2. **`settlement_pending`.** 502, like every other failure at the facilitator boundary, but still carrying the core's `PAYMENT-RESPONSE` with the hash so the client can reconcile. Whether the module reconciles on chain before answering belongs to the parked reconcile design (#44).
-3. **Server-side codes at verify.** `invalid_payment_requirements`, `unsupported_scheme` and `unexpected_verify_error` at verify are the seller's or facilitator's problem, yet the core folds every verify failure into its 402 challenge. Moving them to 5xx means reading the verify result before the core builds the challenge.
-4. **Unknown codes.** A facilitator-specific code outside §9 does not say which side erred. 402 follows the reference and assumes the client; 502 assumes the server side. Default to 402, or keep an allowlist of client-side codes and send everything else to 502.
-5. **Where the status mapping lives.** Mapping by `errorReason` reads the core's result but does not rewrite it. Transport errors after the settle call are already folded into a `success: false` result by the core and are indistinguishable from a facilitator's answer there; telling them apart needs the core's `onSettleFailure` hook, whose context carries the thrown `error` at the pinned 2.27.0 (`SettleFailureContext.error`), or a wrapper around the facilitator client.
+1. **Server-side codes at verify.** `invalid_payment_requirements`, `unsupported_scheme` and `unexpected_verify_error` at verify are the seller's or facilitator's problem, yet the core folds every verify failure into its 402 challenge. Moving them to 5xx means reading the verify result before the core builds the challenge.
+2. **Unknown codes.** A facilitator-specific code outside §9 does not say which side erred. 402 follows the reference and assumes the client; 502 assumes the server side. Default to 402, or keep an allowlist of client-side codes and send everything else to 502.
+3. **Where the status mapping lives.** Mapping by `errorReason` reads the core's result but does not rewrite it. Transport errors after the settle call are already folded into a `success: false` result by the core and are indistinguishable from a facilitator's answer there; telling them apart needs the core's `onSettleFailure` hook, whose context carries the thrown `error` at the pinned 2.27.0 (`SettleFailureContext.error`), or a wrapper around the facilitator client.
+4. **Body field for the condition.** The name and shape of the temporary-or-permanent statement in 4xx and 5xx bodies (for example `"temporary": true`).
+
+## Deferred
+
+**`settlement_pending`** gets its own analysis, together with the parked reconcile design (#44): its status, and whether the module checks the chain before answering. By the rule it is a server-side failure, so a 5xx that still carries the core's `PAYMENT-RESPONSE` with the hash. Until that analysis, it follows the reference: 402 with the core's header, which already carries the hash.
 
 ## Upstream candidates
 
