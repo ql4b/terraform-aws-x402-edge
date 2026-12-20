@@ -57,10 +57,16 @@ No settle call happens in this phase, so no row carries `PAYMENT-RESPONSE`: noth
 | No `PAYMENT-SIGNATURE` | 402 | `PAYMENT-REQUIRED` | 402 | 402 | |
 | `PAYMENT-SIGNATURE` not base64, or not JSON | 400 | `PAYMENT-REQUIRED` (with the specific `error`) | 402 | 402 | *change*, deviation (spec transport table: malformed payload is 400) |
 | Payment decodes but matches no requirements | 402 | `PAYMENT-REQUIRED` | 402 | 402 | |
-| Facilitator answers verify `isValid: false` | 402 | `PAYMENT-REQUIRED` | 402 | 402 | See [open decision 1](#open-decisions) for server-side codes |
+| Facilitator answers verify `isValid: false`, any code | 402 | `PAYMENT-REQUIRED` | 402 | 402 | See [verify refusals](#verify-refusals) |
 | Facilitator credentials cannot be read | 503 | | n/a | 503 + `Retry-After: 5` | *change*: drop `Retry-After` |
 | Facilitator unusable on verify: timeout, invalid JSON, wrong shape (`FacilitatorResponseError`) | 502 | | 502 | 500 | *change* |
 | Other error on verify (module, network) | 500 | | 500 | 500 | |
+
+### Verify refusals
+
+For x402 the client has one counterparty: the seller and its facilitator together. The client can only pay against what that pair advertises in the challenge. When the pair refuses a payment at verify, for any reason, it is judging the client's payment against its own offer, so the answer is the 402 challenge again: this payment is not acceptable here, and this is what is. That holds for every verify code, including `invalid_payment_requirements`, `unsupported_scheme` and `unexpected_verify_error`, even when the cause is a mismatch between what the seller advertises and what its facilitator supports. It is also what the core and the reference transport do.
+
+Settle is different. By then the pair has already accepted the same payment, with the same requirements, at verify. A settle refusal on those grounds is the pair contradicting itself: an error inside the server side, so a 5xx (see [settle failure codes](#settle-failure-codes)).
 
 ## Origin
 
@@ -110,8 +116,8 @@ Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a 
 | `invalid_x402_version` | Protocol version not supported | client | 402 | permanent | Use the offered version |
 | `invalid_transaction_state` | Transaction failed or was rejected on chain | unclear | 402 | permanent | Nothing moved. Check the chain, then pay again |
 | `invalid_exact_evm_facilitator_insufficient_balance` | Facilitator cannot pay gas; the payment is valid | server side (facilitator) | 503 | temporary | Do not re-sign (spec). Retry later or elsewhere |
-| `invalid_payment_requirements` | The seller's requirements are invalid | server side (seller config) | 500 | permanent until the seller fixes it | Do not re-sign. Report to the seller |
-| `unsupported_scheme` | Facilitator does not support the seller's scheme | server side (seller config) | 500 | permanent until the seller fixes it | Do not re-sign. Report to the seller |
+| `invalid_payment_requirements` | The seller's requirements are invalid, after verify accepted them | server side (seller and facilitator disagree) | 500 | permanent until the seller fixes it | Do not re-sign. Report to the seller |
+| `unsupported_scheme` | Facilitator does not support the seller's scheme, after verify accepted it | server side (seller and facilitator disagree) | 500 | permanent until the seller fixes it | Do not re-sign. Report to the seller |
 | `unexpected_settle_error` | Unexpected failure while settling | server side (facilitator) | 502 | unknown | Check the chain before paying again |
 | `settlement_pending` | Broadcast, confirmation not established (the core already retried once) | server side (facilitator) | 402 for now, see [deferred](#deferred) | temporary | Reconcile `transaction` on chain. Do not re-sign |
 | any other code | Not in §9 (facilitator-specific) | unclear | 402, see [open decision 2](#open-decisions) | unknown | |
@@ -122,10 +128,9 @@ Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a 
 
 ## Open decisions
 
-1. **Server-side codes at verify.** `invalid_payment_requirements`, `unsupported_scheme` and `unexpected_verify_error` at verify are the seller's or facilitator's problem, yet the core folds every verify failure into its 402 challenge. Moving them to 5xx means reading the verify result before the core builds the challenge.
-2. **Unknown codes.** A facilitator-specific code outside §9 does not say which side erred. 402 follows the reference and assumes the client; 502 assumes the server side. Default to 402, or keep an allowlist of client-side codes and send everything else to 502.
-3. **Where the status mapping lives.** Mapping by `errorReason` reads the core's result but does not rewrite it. Transport errors after the settle call are already folded into a `success: false` result by the core and are indistinguishable from a facilitator's answer there; telling them apart needs the core's `onSettleFailure` hook, whose context carries the thrown `error` at the pinned 2.27.0 (`SettleFailureContext.error`), or a wrapper around the facilitator client.
-4. **Body field for the condition.** The name and shape of the temporary-or-permanent statement in 4xx and 5xx bodies (for example `"temporary": true`).
+1. **Unknown codes.** A facilitator-specific code outside §9 does not say which side erred. 402 follows the reference and assumes the client; 502 assumes the server side. Default to 402, or keep an allowlist of client-side codes and send everything else to 502.
+2. **Where the status mapping lives.** Mapping by `errorReason` reads the core's result but does not rewrite it. Transport errors after the settle call are already folded into a `success: false` result by the core and are indistinguishable from a facilitator's answer there; telling them apart needs the core's `onSettleFailure` hook, whose context carries the thrown `error` at the pinned 2.27.0 (`SettleFailureContext.error`), or a wrapper around the facilitator client.
+3. **Body field for the condition.** The name and shape of the temporary-or-permanent statement in 4xx and 5xx bodies (for example `"temporary": true`).
 
 ## Deferred
 
