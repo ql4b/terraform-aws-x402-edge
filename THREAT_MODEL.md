@@ -51,7 +51,7 @@ security depends on any of these, it is listed under
    removed.
 3. **origin-response** settles with the facilitator only if the origin answered
    below `400`, then releases the response. If settlement fails, the client gets
-   a `402` instead of the content.
+   a `402` or a `5xx` instead of the content (see `docs/status-contract.md`).
 
 The module owns no distribution. Consumers attach its outputs (Lambda@Edge
 associations, an origin request policy, the `Managed-CachingDisabled` cache

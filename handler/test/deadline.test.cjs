@@ -35,9 +35,10 @@ test('withDeadline without a deadline returns the promise unchanged', async () =
   assert.equal(withDeadline(p, undefined), p);
 });
 
-test('timeout body marks settlement unknown and is not a payment request', () => {
-  const b = settlementTimeoutBody();
-  assert.equal(b.settlement, 'unknown');
-  assert.equal(b.error, 'Settlement timed out');
-  assert.match(b.message, /Do not pay again/);
+test('timeout body names the deadline and says the payment may have settled', () => {
+  const b = settlementTimeoutBody(13500);
+  assert.deepEqual(Object.keys(b), ['error']);
+  assert.match(b.error, /13500 ms/);
+  assert.match(b.error, /may have settled/);
+  assert.match(b.error, /check the chain before paying again/);
 });

@@ -1,8 +1,8 @@
 # Status contract
 
-Which HTTP status and which x402 headers a client gets on a paid route, for every outcome, and why. This is the contract the handler is held to. Where it differs from the reference transport or from the module's current behavior, the table says so.
+Which HTTP status and which x402 headers a client gets on a paid route, for every outcome, and why. This is the contract the handler is held to. Where it differs from the reference transport or from earlier releases, the table says so.
 
-**Status: proposed.** Rows marked *change* are not implemented yet. The "Module on `main`" column is the released behavior, which [request-flow.md](request-flow.md) describes.
+The "Reference transport" column is what `@x402/hono` and `@x402/express` answer with `@x402/core` at the pinned version (2.27.0). The "Earlier releases" column is the module before this contract. Every row is exercised by `handler/test/contract.test.cjs`, which runs the real core against a stub facilitator.
 
 - [The rule](#the-rule)
 - [Sources and precedence](#sources-and-precedence)
@@ -11,8 +11,8 @@ Which HTTP status and which x402 headers a client gets on a paid route, for ever
 - [Settle](#settle-origin-response)
 - [Settle failure codes](#settle-failure-codes)
 - [Decided](#decided)
-- [Open decisions](#open-decisions)
 - [Deferred](#deferred)
+- [Upstream candidates](#upstream-candidates)
 
 ## The rule
 
@@ -52,16 +52,20 @@ Spec references: `specs/transports-v2/http.md` ("Error Handling", "Settlement Re
 
 No settle call happens in this phase, so no row carries `PAYMENT-RESPONSE`: nothing was submitted to the chain.
 
-| Outcome | Status | Headers | Reference transport | Module on `main` | |
+| Outcome | Status | Headers | Reference transport | Earlier releases | |
 |---|---|---|---|---|---|
 | Non-canonical path | 400 | | n/a | 400 | |
 | No `PAYMENT-SIGNATURE` | 402 | `PAYMENT-REQUIRED` | 402 | 402 | |
-| `PAYMENT-SIGNATURE` not base64, or not JSON | 400 | `PAYMENT-REQUIRED` (with the specific `error`) | 402 | 402 | *change*, deviation (spec transport table: malformed payload is 400) |
+| `PAYMENT-SIGNATURE` not base64, or not JSON | 400 | `PAYMENT-REQUIRED` (with the specific `error`) | 402 | 402 | Deviation (spec transport table: malformed payload is 400) |
 | Payment decodes but matches no requirements | 402 | `PAYMENT-REQUIRED` | 402 | 402 | |
-| Facilitator answers verify `isValid: false`, any code | 402 | `PAYMENT-REQUIRED` | 402 | 402 | See [verify refusals](#verify-refusals) |
-| Facilitator credentials cannot be read | 503 | | n/a | 503 + `Retry-After: 5` | *change*: drop `Retry-After` |
-| Facilitator unusable on verify: timeout, invalid JSON, wrong shape (`FacilitatorResponseError`) | 502 | | 502 | 500 | *change* |
-| Other error on verify (module, network) | 500 | | 500 | 500 | |
+| Facilitator refuses with a 2xx `isValid: false`, any code | 402 | `PAYMENT-REQUIRED`, `error` is the code | 402 | 402 | See [verify refusals](#verify-refusals) |
+| Facilitator refuses with a non-2xx status (core throws `VerifyError`) | 402 | `PAYMENT-REQUIRED`, `error` is the code | 402, `error` is "code: message" | same as reference | The `onVerifyFailure` hook recovers the refusal so the challenge names the code alone |
+| Facilitator credentials cannot be read | 503 | | 402, the error message as `error` | same as reference (503 + `Retry-After` only when read at initialization) | Deviation: the server side erred; the message can name the secret |
+| Facilitator unusable on verify: timeout, invalid JSON, wrong shape (`FacilitatorResponseError`) | 502 | | 502 | 500 | |
+| Transport error on the verify call (network error, non-2xx reply without a usable body) | 502 | | 402, the raw error as `error` | same as reference | Deviation: a failure at the facilitator boundary, not a refusal |
+| Unhandled module error (server initialization) | 500 | | 500 | 500 | |
+
+The core turns every verify error except `FacilitatorResponseError` into its 402 challenge, with the error message as `error`. The module's `onVerifyFailure` hook records the error against the request, so the middleware answers with the status for its cause instead (`handler/src/lib/failure-cause.ts`).
 
 ### Verify refusals
 
@@ -71,7 +75,7 @@ Settle is different. By then the pair has already accepted the same payment, wit
 
 ## Origin
 
-| Outcome | Status | Headers | Reference transport | Module on `main` |
+| Outcome | Status | Headers | Reference transport | Earlier releases |
 |---|---|---|---|---|
 | Origin status 400 or higher | the origin's | | not settled, passed through | same |
 | Origin status not in `settle_on_status` | the origin's | | n/a (no such setting) | same |
@@ -80,16 +84,19 @@ The client is not charged in either case. The authorization stays unused and exp
 
 ## Settle (origin-response)
 
-| Outcome | Status | `PAYMENT-RESPONSE` | Reference transport | Module on `main` | |
+| Outcome | Status | `PAYMENT-RESPONSE` | Reference transport | Earlier releases | |
 |---|---|---|---|---|---|
-| Settled | the origin's (below 400) | core's, `success: true` | same, plus `Cache-Control` private | same, no `Cache-Control` change | *change*: private `Cache-Control` |
-| Facilitator answers with a failure code | per [the code table](#settle-failure-codes) | core's | 402 for every code | 402, no header | *change* |
-| `success: false` with no `errorReason` (core fills `Settlement failed`) | 402 | core's | 402 | 402, no header | *change*: header |
-| SDK facilitator timeout (`FacilitatorTimeoutError`) | 502 | none | 502 | 402 | *change*, see [timeouts](#timeouts) |
-| Facilitator response unusable: invalid JSON, wrong shape (`FacilitatorResponseError`) | 502 | none | 502 | 402 | *change* |
-| Module settle deadline reached (the Lambda timeout minus a margin, `handler/src/lib/deadline.ts`) | 502 | none | n/a (no deadline) | 504 + `x-x402-settlement: unknown` | *change*: same status as the SDK's timeout, see [timeouts](#timeouts); the module-specific header is dropped |
-| Transport error after the settle call was sent: network failure, non-2xx with an unparseable body | 502 | none | 402, with the raw error text as `errorReason` | 402, no header | *change*, deviation: the failure is on the server side, and a 402 tells the client it erred |
-| Module error before the settle call (pending-settlement header unreadable, server init) | 500 | none | 402 | 402 | *change*: nothing was submitted, but the module erred, not the client |
+| Settled | the origin's (below 400) | core's, `success: true` | same, plus `Cache-Control` private, `Settlement-Overrides` stripped | same, without either | |
+| Facilitator answers with a failure code (2xx `success: false`, or non-2xx thrown as `SettleError`) | per [the code table](#settle-failure-codes) | core's | 402 for every code | 402, no header | |
+| `success: false` with no `errorReason` (core fills `Settlement failed`) | 402 | core's | 402 | 402, no header | |
+| SDK facilitator timeout (`FacilitatorTimeoutError`) | 502 | none | 502 | 402 | See [timeouts](#timeouts) |
+| Facilitator response unusable: invalid JSON, wrong shape (`FacilitatorResponseError`) | 502 | none | 502 | 402 | |
+| Module settle deadline reached (the Lambda timeout minus a margin, `handler/src/lib/deadline.ts`) | 502 | none | n/a (no deadline) | 504 + `x-x402-settlement: unknown` | Same status as the SDK's timeout; the module-specific header is dropped |
+| Transport error after the settle call was sent: network failure, non-2xx with an unparseable body | 502 | none | 402, with the raw error text as `errorReason` | 402, no header | Deviation: the failure is on the server side, and a 402 tells the client it erred |
+| Facilitator credentials cannot be read | 503 | none | 402, with the error message as `errorReason` | 402, no header | Deviation: no settle request was sent; the server side erred |
+| Module error before the settle call (pending-settlement header unreadable, server initialization) | 500 | none | 402 `{}` | 402 | Nothing was submitted, but the module erred, not the client |
+
+The core folds a transport error or a credentials failure during settle into a `success: false` result, with the error message as `errorReason`. The module's `onSettleFailure` hook records the error against the payment payload, so the middleware can tell those apart from the facilitator's own answers (`handler/src/lib/failure-cause.ts`).
 
 Every non-2xx response in this phase carries `Cache-Control: no-store` and replaces the origin's response, so the content is never released without settlement.
 
@@ -130,12 +137,8 @@ Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a 
 ## Decided
 
 - **Unknown codes.** A facilitator-specific code outside §9 does not say which side erred. It defaults to 402, as in the reference, and the handler says so in a comment where the mapping falls through.
-- **Where the status mapping lives.** The core folds transport errors after the settle call into a `success: false` result that looks like a facilitator's answer. The module tells them apart in the core's `onSettleFailure` hook, whose context carries the thrown `error` at the pinned 2.27.0 (`SettleFailureContext.error`): a thrown error arrives as itself (a plain `Error` for a transport failure, `FacilitatorResponseError` for an unusable response), a failure the facilitator returned arrives as a `SettleError` built from the result. The core's result and headers are read, never rewritten.
+- **Where the status mapping lives.** The core folds transport errors into results that look like a refusal (a 402 challenge at verify, a `success: false` result at settle). The module tells them apart in the core's `onVerifyFailure` and `onSettleFailure` hooks, whose contexts carry the thrown `error` at the pinned 2.27.0: a thrown error arrives as itself (a plain `Error` for a transport failure, `FacilitatorResponseError` for an unusable response), a settle failure the facilitator returned arrives as a `SettleError` built from the result. The hooks record the error against the request (`handler/src/lib/failure-cause.ts`); the core's results and headers are read, never rewritten.
 - **No condition statement in bodies.** RFC 9110 asks error bodies to say whether the condition is temporary or permanent (a SHOULD). The module does not: the status class, the `errorReason` in `PAYMENT-RESPONSE` and this document carry it. A field would need the condition of every code in the handler, a second table to keep in step with the spec.
-
-## Open decisions
-
-None.
 
 ## Deferred
 
@@ -143,9 +146,12 @@ None.
 
 What the core does first (2.27.0): it retries settle once with the identical payload when the outcome is `settlement_pending` with a hash (`settleWithPendingRetry`), relying on the facilitator to reconcile against the broadcast transaction instead of sending a second one. If the retry is still pending it runs the `onSettleFailure` hooks, and a hook may return `{ recovered: true, result }` to turn the failure into a success. That hook is the natural place for a chain check, which keeps the reconcile design inside the core's flow.
 
+Two facts for that analysis. The core's retry runs inside the module's settle deadline, so a slow pending answer followed by a slow retry is more likely to end in the deadline's 502. And whether the retry reconciles instead of broadcasting again depends on the facilitator's `PendingSettlementStore` finding the first broadcast; for a hosted facilitator such as CDP that is the facilitator's implementation, not the core's.
+
 ## Upstream candidates
 
 - The core returns 402 for an undecodable `PAYMENT-SIGNATURE`; the transport table says 400.
+- At verify, the core folds every error except `FacilitatorResponseError` (a network failure, unreadable credentials) into its 402 challenge, with the error message as `error`: a server-side failure reported as the client's, which can also expose internal text.
 - The core returns 402, with the raw error text as `errorReason`, for a transport failure after the settle call was sent: a server-side failure reported as the client's error, with an outcome the facilitator docs call indeterminate.
 - `invalid_exact_evm_facilitator_insufficient_balance` reaches the client as a 402, the status that asks for payment, while the spec says not to re-sign.
 - `settlement_pending` reaches the client as a 402 although it is non-terminal.

@@ -1,9 +1,4 @@
-import {
-  decodePaymentRequiredHeader,
-  decodePaymentSignatureHeader,
-  encodePaymentRequiredHeader,
-  encodePaymentResponseHeader,
-} from '@x402/core/http';
+import { decodePaymentRequiredHeader, decodePaymentSignatureHeader, encodePaymentRequiredHeader } from '@x402/core/http';
 
 /**
  * `@x402/core` treats an undecodable PAYMENT-SIGNATURE header as if no header
@@ -34,10 +29,10 @@ export function isUndecodablePayment(headerValue: string | undefined): boolean {
 const SAFE_SETTLEMENT_REASON = /^[A-Za-z0-9_.:-]{1,80}$/;
 
 /**
- * Body of the 402 returned when settlement fails. `details` carries the
- * facilitator's reason only when it is a short machine code. Text from a thrown
- * error is never included: it can name internal hosts, secret ARNs or
- * facilitator response bodies. That detail goes to the logs instead.
+ * Body of a settlement-failure response. `details` carries the facilitator's
+ * reason only when it is a short machine code. The x402 data is in the core's
+ * PAYMENT-RESPONSE header, passed through unchanged; the body is the module's
+ * own (specs/transports-v2/http.md, "Response Body").
  */
 export function settlementFailedBody(reason?: unknown): { error: string; details?: string } {
   const body: { error: string; details?: string } = { error: 'Settlement failed' };
@@ -48,64 +43,30 @@ export function settlementFailedBody(reason?: unknown): { error: string; details
 }
 
 /**
- * Spec §9 code for a settlement failure with no usable facilitator code (an
- * exception, or a reason that is free text).
+ * Body of the 502 returned when the settle call does not finish before the
+ * module's deadline. The payment may or may not have settled, so this is a 5xx,
+ * not the 402 that asks for payment.
  */
-export const UNEXPECTED_SETTLE_ERROR = 'unexpected_settle_error';
-
-/** A transaction hash or payer address: alphanumeric, optionally 0x-prefixed. */
-const SAFE_CHAIN_VALUE = /^(0x)?[A-Za-z0-9]{1,128}$/;
-
-/**
- * PAYMENT-RESPONSE header for a 402 settlement failure. The HTTP transport
- * carries the SettleResponse in this header on failure as well as on success
- * (specs/transports-v2/http.md, "Settlement Response Delivery"), so a client
- * can match on `errorReason` instead of parsing the body.
- *
- * Built here rather than taken from the core's result: the core puts
- * `errorMessage`, and for some failures the message of a thrown error, into
- * its header. That text can name internal hosts or secret ARNs. Only a short
- * machine code goes out (else `unexpected_settle_error`), `errorMessage` is
- * never set, and `transaction` / `payer` are passed only when they look like
- * chain values. Returns no header when the network is unknown, since the
- * SettleResponse requires it.
- */
-export function settlementFailedHeaders(settlement: {
-  errorReason?: unknown;
-  transaction?: unknown;
-  network?: unknown;
-  payer?: unknown;
-}): Record<string, string> {
-  const { network } = settlement;
-  if (typeof network !== 'string' || !SAFE_SETTLEMENT_REASON.test(network)) return {};
-  const reason = settlementFailedBody(settlement.errorReason).details ?? UNEXPECTED_SETTLE_ERROR;
-  const chainValue = (v: unknown) => (typeof v === 'string' && SAFE_CHAIN_VALUE.test(v) ? v : undefined);
-  const payer = chainValue(settlement.payer);
+export function settlementTimeoutBody(deadlineMs: number): { error: string } {
   return {
-    'PAYMENT-RESPONSE': encodePaymentResponseHeader({
-      success: false,
-      errorReason: reason,
-      transaction: chainValue(settlement.transaction) ?? '',
-      network: network as `${string}:${string}`,
-      ...(payer ? { payer } : {}),
-    }),
+    error: `Settlement did not finish within ${deadlineMs} ms. The payment may have settled: check the chain before paying again.`,
   };
 }
 
+/** Body of a 503 when the facilitator credentials cannot be read. */
+export const CREDENTIALS_UNAVAILABLE_BODY = { error: 'Payment service temporarily unavailable' } as const;
+
 /**
- * Body of the 504 returned when the settle call does not finish before its
- * deadline. The payment may or may not have settled, so this is deliberately not
- * a 402: a 402 tells the payer to pay again. `settlement: "unknown"` is the
- * machine-readable signal; the payer should check the chain before retrying.
+ * Body of a 502 for a transport failure on a facilitator call (network error,
+ * non-2xx reply without a usable body). Fixed text: the underlying message can
+ * carry the facilitator's response body; it goes to the logs.
  */
-export function settlementTimeoutBody(): { error: string; settlement: 'unknown'; message: string } {
-  return {
-    error: 'Settlement timed out',
-    settlement: 'unknown',
-    message:
-      'The payment may have been settled. Do not pay again before checking the chain for your transfer; the request can be retried once its status is known.',
-  };
+export function facilitatorCallFailedBody(operation: 'verify' | 'settle'): { error: string } {
+  return { error: `Facilitator ${operation} failed` };
 }
+
+/** Body of a 500, as in the reference transport. */
+export const INTERNAL_ERROR_BODY = { error: 'Internal Server Error' } as const;
 
 /**
  * Replace the generic `error` in a 402's PAYMENT-REQUIRED header. The response

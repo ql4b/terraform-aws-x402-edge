@@ -1,5 +1,7 @@
 import type { CloudFrontRequest, CloudFrontResponse } from 'aws-lambda';
 import type { x402HTTPResourceServer } from '@x402/core/server';
+import { SETTLEMENT_OVERRIDES_HEADER, withPrivateCacheControl } from '@x402/core/server';
+import { getFacilitatorResponseError } from '@x402/core/types';
 import { CloudFrontHTTPAdapter } from './adapter';
 import { toLambdaResponse, LambdaEdgeResponse } from './responses';
 import { createX402Server, type X402ServerConfig } from './server';
@@ -8,10 +10,18 @@ import {
   isUndecodablePayment,
   withErrorMessage,
   settlementFailedBody,
-  settlementFailedHeaders,
   settlementTimeoutBody,
+  facilitatorCallFailedBody,
+  CREDENTIALS_UNAVAILABLE_BODY,
+  INTERNAL_ERROR_BODY,
   UNDECODABLE_PAYMENT_ERROR,
 } from './payment-errors';
+import {
+  isFacilitatorSettleAnswer,
+  settleFailureCause,
+  settleFailureStatus,
+  verifyFailureCause,
+} from './failure-cause';
 import { isCanonicalRequestPath } from './request-path';
 import { PENDING_SETTLEMENT_HEADER, prepareVerifiedRequestForOrigin } from './forward';
 import { buildPendingSettlement, settlementDeclaredExtensions } from './settlement-context';
@@ -20,10 +30,16 @@ import { SettlementTimeoutError, withDeadline } from './deadline';
 
 /**
  * x402 middleware for Lambda@Edge — verify on origin-request, settle on
- * origin-response (only when the origin succeeded). Adapted verbatim from the
+ * origin-response (only when the origin succeeded). Adapted from the
  * x402-foundation cloudfront-lambda-edge example; this is the protocol-correct
  * "verify -> forward -> settle-only-on-success" flow (verify is a read-only
  * preflight; the response is released only after settlement).
+ *
+ * Lambda@Edge has no x402 framework package, so this is the module's HTTP
+ * transport layer: a port of the reference middleware (`@x402/hono`,
+ * `@x402/express`) at the pinned `@x402/core` version. Statuses and headers
+ * follow docs/status-contract.md; every deviation from the reference is listed
+ * there with its reason.
  */
 
 /** Result types for middleware processing. */
@@ -61,6 +77,11 @@ function isCredentialsError(error: unknown): boolean {
     if (e instanceof CredentialsUnavailableError) return true;
   }
   return false;
+}
+
+/** A JSON error response the module builds itself (not one of the core's). */
+function errorResponse(status: number, body: unknown): LambdaEdgeResponse {
+  return toLambdaResponse(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, body);
 }
 
 export function createX402Middleware(config: X402ServerConfig) {
@@ -122,6 +143,23 @@ export function createX402Middleware(config: X402ServerConfig) {
           return { type: MiddlewareResultType.CONTINUE, request };
 
         case HTTPProcessResultType.PAYMENT_ERROR: {
+          // An error on the verify call that the core folded into its 402
+          // challenge (with the raw message as `error`) is the server side's,
+          // not a refusal of the payment (docs/status-contract.md).
+          const verifyCause = verifyFailureCause(adapter);
+          if (verifyCause !== undefined) {
+            console.error('x402 origin-request verify error:', verifyCause);
+            if (isCredentialsError(verifyCause)) {
+              // Our side cannot authenticate to the facilitator. A 5xx, without
+              // Retry-After: the client decides whether to retry.
+              return { type: MiddlewareResultType.RESPOND, response: errorResponse(503, CREDENTIALS_UNAVAILABLE_BODY) };
+            }
+            // Transport failure on the verify call (network error, non-2xx reply
+            // without a usable body): the facilitator boundary, 502. Deviation:
+            // the reference answers with the core's 402.
+            return { type: MiddlewareResultType.RESPOND, response: errorResponse(502, facilitatorCallFailedBody('verify')) };
+          }
+
           // The core reports an undecodable PAYMENT-SIGNATURE as "Payment
           // required" (it drops the decode error). That is a malformed request,
           // not a missing payment: the HTTP transport maps it to 400
@@ -176,27 +214,24 @@ export function createX402Middleware(config: X402ServerConfig) {
       throw new Error('Unexpected result type');
     } catch (error) {
       console.error('x402 origin-request error:', error);
-      // Fail closed. Missing facilitator credentials are an availability
-      // problem on our side, not a payment problem: 503, never a 402 the
-      // client could act on, and never a pass-through to the origin.
+      // Fail closed: never a pass-through to the origin. Statuses per
+      // docs/status-contract.md, "Request and verify".
       if (isCredentialsError(error)) {
+        // Our side cannot reach the facilitator. A 5xx, without Retry-After:
+        // the client decides whether to retry.
+        return { type: MiddlewareResultType.RESPOND, response: errorResponse(503, CREDENTIALS_UNAVAILABLE_BODY) };
+      }
+      const facilitatorError = getFacilitatorResponseError(error);
+      if (facilitatorError) {
+        // Timeout or unusable response at the facilitator boundary: 502, as in
+        // the reference transport. The core's message names the condition.
         return {
           type: MiddlewareResultType.RESPOND,
-          response: toLambdaResponse(
-            503,
-            { 'Content-Type': 'application/json', 'Retry-After': '5' },
-            { error: 'Payment service temporarily unavailable' }
-          ),
+          response: errorResponse(502, { error: facilitatorError.message }),
         };
       }
-      return {
-        type: MiddlewareResultType.RESPOND,
-        response: toLambdaResponse(
-          500,
-          { 'Content-Type': 'application/json' },
-          { error: 'Internal server error' }
-        ),
-      };
+      // Anything else is an unhandled error in the module: 500, as in the reference.
+      return { type: MiddlewareResultType.RESPOND, response: errorResponse(500, INTERNAL_ERROR_BODY) };
     }
   }
 
@@ -226,16 +261,18 @@ export function createX402Middleware(config: X402ServerConfig) {
       return { type: MiddlewareResultType.CONTINUE, response };
     }
 
-    // Network of the matched requirements, for the PAYMENT-RESPONSE header of a
-    // failure that is thrown rather than returned (see settlementFailedHeaders).
-    let network: unknown;
+    // Unreadable pending-settlement data is the module's own error, before any
+    // settle call: nothing was submitted to the chain (status contract, 500).
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- JSON from our own origin-request
+    let paymentData: any;
+    try {
+      paymentData = JSON.parse(Buffer.from(pendingSettlement, 'base64').toString('utf-8'));
+    } catch (error) {
+      console.error('x402 origin-response: pending settlement unreadable:', error);
+      return { type: MiddlewareResultType.RESPOND, response: errorResponse(500, INTERNAL_ERROR_BODY) };
+    }
 
     try {
-      const paymentData = JSON.parse(
-        Buffer.from(pendingSettlement, 'base64').toString('utf-8')
-      );
-      network = paymentData?.requirements?.network;
-
       const server = await getServer();
 
       // Receipt half (opt-in, best effort; see settlementDeclaredExtensions):
@@ -271,61 +308,76 @@ export function createX402Middleware(config: X402ServerConfig) {
 
       if (settlement.success) {
         console.log('Payment settled successfully');
+        // As the reference transport: add the core's PAYMENT-RESPONSE, keep
+        // shared caches from storing settlement metadata, and never pass the
+        // origin's settlement-overrides header to the client.
         for (const [key, value] of Object.entries(settlement.headers)) {
           response.headers[key.toLowerCase()] = [{ key, value: String(value) }];
         }
+        const cacheControl = response.headers['cache-control']?.[0]?.value;
+        response.headers['cache-control'] = [
+          { key: 'Cache-Control', value: withPrivateCacheControl(cacheControl) },
+        ];
+        delete response.headers[SETTLEMENT_OVERRIDES_HEADER.toLowerCase()];
         return { type: MiddlewareResultType.CONTINUE, response };
-      } else {
-        // errorReason is a machine code and may reach the client (see
-        // settlementFailedBody). errorMessage is free-form diagnostics for
-        // operators: it can change between facilitators and releases and must
-        // stay in the logs.
-        console.error('Settlement failed:', settlement.errorReason, settlement.errorMessage);
-        return {
-          type: MiddlewareResultType.RESPOND,
-          response: toLambdaResponse(
-            402,
-            {
-              'Content-Type': 'application/json',
-              'Cache-Control': 'no-store',
-              ...settlementFailedHeaders(settlement),
-            },
-            settlementFailedBody(settlement.errorReason)
-          ),
-        };
       }
-    } catch (error) {
-      if (error instanceof SettlementTimeoutError) {
-        // The facilitator call is still in flight and may complete: the
-        // transfer can land on-chain after this response. Say so (504, not
-        // 402) instead of inviting the payer to pay twice.
-        console.error('x402 origin-response settlement timeout:', error.message, request.uri);
-        return {
-          type: MiddlewareResultType.RESPOND,
-          response: toLambdaResponse(
-            504,
-            { 'Content-Type': 'application/json', 'x-x402-settlement': 'unknown' },
-            settlementTimeoutBody()
-          ),
-        };
+
+      // errorReason is a machine code; errorMessage is free-form diagnostics
+      // for operators and stays in the logs.
+      console.error('Settlement failed:', settlement.errorReason, settlement.errorMessage);
+
+      const cause = settleFailureCause(paymentData.payload);
+      if (isCredentialsError(cause)) {
+        // The facilitator credentials could not be read, so no settle request
+        // was sent: our side cannot perform the request.
+        return { type: MiddlewareResultType.RESPOND, response: errorResponse(503, CREDENTIALS_UNAVAILABLE_BODY) };
       }
-      console.error('x402 origin-response settlement error:', error);
+      if (!isFacilitatorSettleAnswer(cause)) {
+        // A transport failure after the settle call was sent, which the core
+        // folds into a 402 with the raw error text as errorReason. The failure
+        // is on the server side and whether the transfer landed is unknown:
+        // 502, without PAYMENT-RESPONSE (deviation from the reference).
+        console.error('x402 origin-response settle transport error:', cause);
+        return { type: MiddlewareResultType.RESPOND, response: errorResponse(502, facilitatorCallFailedBody('settle')) };
+      }
+
+      // The facilitator's own answer: the core's response headers (including
+      // PAYMENT-RESPONSE) unchanged, with the status for its code.
       return {
         type: MiddlewareResultType.RESPOND,
         response: toLambdaResponse(
-          402,
-          {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-store',
-            // No reason and no transaction: the error is not shown to the
-            // client, so the header carries unexpected_settle_error.
-            ...settlementFailedHeaders({ network }),
-          },
-          // The thrown error is logged above, not returned: its message can
-          // carry internal hosts, secret ARNs or facilitator response text.
-          settlementFailedBody()
+          settleFailureStatus(settlement.errorReason),
+          settlement.response.headers,
+          settlementFailedBody(settlement.errorReason)
         ),
       };
+    } catch (error) {
+      if (error instanceof SettlementTimeoutError) {
+        // The facilitator call is still in flight and may complete: the
+        // transfer can land on-chain after this response. 502, the same status
+        // as the core's own facilitator timeout, not the 402 that asks the
+        // payer to pay again.
+        console.error('x402 origin-response settlement timeout:', error.message, request.uri);
+        return {
+          type: MiddlewareResultType.RESPOND,
+          response: errorResponse(502, settlementTimeoutBody(error.deadlineMs)),
+        };
+      }
+      console.error('x402 origin-response settlement error:', error);
+      if (isCredentialsError(error)) {
+        return { type: MiddlewareResultType.RESPOND, response: errorResponse(503, CREDENTIALS_UNAVAILABLE_BODY) };
+      }
+      const facilitatorError = getFacilitatorResponseError(error);
+      if (facilitatorError) {
+        // The core rethrows facilitator-boundary errors (timeout, unusable
+        // response) instead of folding them into a 402: 502, as in the reference.
+        return {
+          type: MiddlewareResultType.RESPOND,
+          response: errorResponse(502, { error: facilitatorError.message }),
+        };
+      }
+      // Unhandled error in the module (for example server initialization).
+      return { type: MiddlewareResultType.RESPOND, response: errorResponse(500, INTERNAL_ERROR_BODY) };
     }
   }
 

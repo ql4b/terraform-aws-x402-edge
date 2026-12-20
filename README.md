@@ -110,11 +110,13 @@ ordered_cache_behavior {
 viewer -> CloudFront (paid behavior, CachingDisabled)
             origin-request  : no/invalid payment  -> 402 + PAYMENT-REQUIRED
                               undecodable header  -> 400 + PAYMENT-REQUIRED
+                              facilitator failure  -> 502 (credentials: 503)
                               valid payment        -> forward to origin
             origin           : your backend, unchanged
             origin-response : origin < 400         -> settle, add PAYMENT-RESPONSE
                               (settle_on_status set: only the listed statuses)
-                              settle fails         -> 402 + PAYMENT-RESPONSE (success false)
+                              settle fails         -> 402 or 5xx by code + PAYMENT-RESPONSE
+                              no settle answer     -> 502, outcome unknown
                               origin >= 400        -> pass through, no charge
 ```
 
@@ -223,9 +225,9 @@ module "x402_edge" {
   in the handler with `node:crypto`, bound to the single request
   (`uris: ["POST api.cdp.coinbase.com/platform/v2/x402/verify"]`) and valid for
   120 seconds.
-- **Fails closed.** If the secret cannot be read or parsed, origin-request
-  returns `503` with `Retry-After` and never forwards to the origin. A failure
-  at settle time returns `402` and the client is not charged.
+- **Fails closed.** If the secret cannot be read or parsed, the function returns
+  `503` (no `Retry-After`) and never forwards to the origin or settles. See
+  [docs/status-contract.md](docs/status-contract.md) for every status.
 - **Cold start cost.** Each new container makes one `GetSecretValue` call to the
   secret's region, then an authenticated `GET /supported`. `bake_supported` is
   not available with `facilitator_auth` (the plan-time fetch is
