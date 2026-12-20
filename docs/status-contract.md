@@ -31,9 +31,12 @@ Bodies explain the error in short text. They do not say whether the condition is
 |---|---|
 | absent, before any settle call | Nothing was submitted. The authorization is unused on chain |
 | `success: true` | Settled. `transaction` is the hash |
-| `success: false`, `transaction: ""` | Not settled. `errorReason` is the code |
+| `success: false`, `transaction: ""`, `errorReason` any code except `settlement_pending` | Not settled. `errorReason` is the code |
 | `success: false`, `errorReason: settlement_pending`, `transaction` set | Broadcast, confirmation unknown. Reconcile on chain |
+| `success: false`, `errorReason: settlement_pending`, `transaction: ""` | Reported pending, no hash given. Unknown, not "not settled". The core does not retry without a hash. Check the chain for the authorization, by payer and nonce, before paying again |
 | absent, after a settle call | Unknown. Check the chain before paying again |
+
+For `settlement_pending` the reason decides the state, with or without a hash: the empty `transaction` in the pending-without-hash row means the facilitator gave no hash, not that nothing was submitted.
 
 The chain is the only authoritative record of whether money moved. Status and header are the module's best statement of it.
 
@@ -127,7 +130,7 @@ Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a 
 | `invalid_payment_requirements` | The seller's requirements are invalid, after verify accepted them | server side (seller and facilitator disagree) | 500 | permanent until the seller fixes it | Do not re-sign. Report to the seller |
 | `unsupported_scheme` | Facilitator does not support the seller's scheme, after verify accepted it | server side (seller and facilitator disagree) | 500 | permanent until the seller fixes it | Do not re-sign. Report to the seller |
 | `unexpected_settle_error` | Unexpected failure while settling | server side (facilitator) | 502 | unknown | Check the chain before paying again |
-| `settlement_pending` | Broadcast, confirmation not established (the core already retried once) | server side (facilitator) | 402 for now, see [deferred](#deferred) | temporary | Reconcile `transaction` on chain. Do not re-sign |
+| `settlement_pending` | Reported pending, confirmation not established (the core retried once if the answer carried a hash) | server side (facilitator) | 402 for now, see [deferred](#deferred) | temporary | Reconcile `transaction` on chain; with no hash, look up the authorization by payer and nonce. Do not re-sign |
 | any other code | Not in §9 (facilitator-specific) | unclear | 402, see [decided](#decided) | unknown | |
 
 "Condition" is guidance for client authors, not something the module sends: temporary means the same request can succeed later without the client changing anything.
@@ -144,7 +147,7 @@ Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a 
 
 **`settlement_pending`** gets its own analysis, together with the parked reconcile design (#44): its status, and whether the module checks the chain before answering. By the rule it is a server-side failure, so a 5xx that still carries the core's `PAYMENT-RESPONSE` with the hash. Until that analysis, it follows the reference: 402 with the core's header, which already carries the hash.
 
-What the core does first (2.27.0): it retries settle once with the identical payload when the outcome is `settlement_pending` with a hash (`settleWithPendingRetry`), relying on the facilitator to reconcile against the broadcast transaction instead of sending a second one. If the retry is still pending it runs the `onSettleFailure` hooks, and a hook may return `{ recovered: true, result }` to turn the failure into a success. That hook is the natural place for a chain check, which keeps the reconcile design inside the core's flow.
+What the core does first (2.27.0): it retries settle once with the identical payload when the outcome is `settlement_pending` with a hash (`settleWithPendingRetry`), relying on the facilitator to reconcile against the broadcast transaction instead of sending a second one. Without a hash there is no retry: the first answer is the result, with the empty `transaction` passed through (see the state table above). If the retry is still pending it runs the `onSettleFailure` hooks, and a hook may return `{ recovered: true, result }` to turn the failure into a success. That hook is the natural place for a chain check, which keeps the reconcile design inside the core's flow.
 
 Two facts for that analysis. The core's retry runs inside the module's settle deadline, so a slow pending answer followed by a slow retry is more likely to end in the deadline's 502. And whether the retry reconciles instead of broadcasting again depends on the facilitator's `PendingSettlementStore` finding the first broadcast; for a hosted facilitator such as CDP that is the facilitator's implementation, not the core's.
 
