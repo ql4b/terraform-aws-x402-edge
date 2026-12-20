@@ -461,6 +461,54 @@ test('settle: settlement_pending that confirms on the core retry -> success', as
   assert.equal(f.calls.settle, 2);
 });
 
+// settlement_pending without a hash (docs/status-contract.md, state table): the
+// core retries only when the answer carries a hash, so there is one settle call,
+// and the core's PAYMENT-RESPONSE goes out with the empty transaction as is. The
+// reason, not the hash, says "pending". These assert the header, status and call
+// count only: the body text for pending is still the deferred interim.
+function assertPendingWithoutHash(out, f) {
+  assert.equal(out.type, 'respond');
+  assert.equal(out.response.status, '402');
+  assert.equal(header(out.response, 'Cache-Control'), 'no-store');
+  const settleResponse = decodePaymentResponseHeader(header(out.response, 'PAYMENT-RESPONSE'));
+  assert.equal(settleResponse.success, false);
+  assert.equal(settleResponse.errorReason, 'settlement_pending');
+  assert.equal(settleResponse.transaction, '');
+  assert.equal(settleResponse.network, NETWORK);
+  assert.equal(f.calls.settle, 1);
+}
+
+test('settle: settlement_pending without a hash -> no core retry, 402 with the core PAYMENT-RESPONSE and an empty transaction', async () => {
+  const f = stubFacilitator({
+    settle: () => ({ success: false, errorReason: 'settlement_pending', transaction: '', network: NETWORK }),
+  });
+  assertPendingWithoutHash(await settleWith(f), f);
+});
+
+test('settle: settlement_pending without a hash, thrown as SettleError -> same, one settle call', async () => {
+  const f = stubFacilitator({
+    settle: () => {
+      throw new SettleError(500, { success: false, errorReason: 'settlement_pending', transaction: '', network: NETWORK });
+    },
+  });
+  assertPendingWithoutHash(await settleWith(f), f);
+});
+
+test('settle: settlement_pending with a hash, thrown as SettleError -> the core retries once, then 402 with the hash', async () => {
+  const f = stubFacilitator({
+    settle: () => {
+      throw new SettleError(500, { success: false, errorReason: 'settlement_pending', transaction: TX, network: NETWORK });
+    },
+  });
+  const out = await settleWith(f);
+  assert.equal(out.type, 'respond');
+  assert.equal(out.response.status, '402');
+  const settleResponse = decodePaymentResponseHeader(header(out.response, 'PAYMENT-RESPONSE'));
+  assert.equal(settleResponse.errorReason, 'settlement_pending');
+  assert.equal(settleResponse.transaction, TX);
+  assert.equal(f.calls.settle, 2);
+});
+
 test('settle: transport error after the call was sent -> 502, no PAYMENT-RESPONSE, no raw text', async () => {
   // The core would fold this into a 402 with the message as errorReason.
   const f = stubFacilitator({
