@@ -2,6 +2,8 @@
 
 What the two Lambda@Edge functions do on a paid route, phase by phase, and where each optional module feature appears. Optional steps are drawn as `opt` blocks labelled with the variable that enables them, so you can see what your configuration adds.
 
+Which status and headers a client gets for each outcome, and the rule behind them, is in [status-contract.md](status-contract.md).
+
 - [Overview](#overview)
 - [Phase 1 - Challenge](#phase-1---challenge-the-unpaid-402)
 - [Phase 2 - Verify](#phase-2---verify-the-paid-retry)
@@ -104,26 +106,34 @@ sequenceDiagram
     opt facilitator_auth is set
         OQ->>SM: read the facilitator API key
         alt key cannot be read
-            OQ-->>CF: 503 + Retry-After (fails closed, origin is never reached)
+            OQ-->>CF: 503 (fails closed, origin is never reached)
             CF-->>C: 503
         else key read
             SM-->>OQ: key (cached for cache_ttl_seconds)
             Note over OQ: sign a per-request JWT
         end
     end
+    alt PAYMENT-SIGNATURE cannot be decoded (not base64, or not JSON)
+        OQ-->>CF: 400 + PAYMENT-REQUIRED, error says the header is malformed
+        CF-->>C: 400 (nothing is charged, the facilitator is not called)
+    else payment decoded
     OQ->>F: POST /verify
-    alt payment invalid or undecodable
+    alt payment invalid
         F-->>OQ: invalid, with a reason
         OQ-->>CF: 402 with the specific error
         CF-->>C: 402 (nothing is charged)
+    else facilitator unreachable, timed out or unusable
+        OQ-->>CF: 502 (nothing is charged)
+        CF-->>C: 502
     else payment valid
         F-->>OQ: valid
         OQ->>CF: forward without PAYMENT-SIGNATURE, + internal x-x402-pending-settlement header
     end
     end
+    end
 ```
 
-With `facilitator_auth`, the key is read at runtime and never stored in the deployment package. If it cannot be read, the request fails closed with a 503 and the origin is never reached. A malformed or invalid payment gets a 402 whose `error` says what was wrong.
+With `facilitator_auth`, the key is read at runtime and never stored in the deployment package. If it cannot be read, the request fails closed with a 503 and the origin is never reached. A `PAYMENT-SIGNATURE` header that cannot be decoded is a malformed request and gets a 400, as the HTTP transport specifies; the response still carries the challenge, with an `error` that says the header is malformed, so the client can build a valid payment. A payment that decodes but is refused gets a 402 whose `error` is the facilitator's reason code, whether the facilitator answered with a 2xx or a non-2xx status. A facilitator that cannot be reached, times out or returns an unusable response gets a 502: the failure is on the server side, not the client's. [status-contract.md](status-contract.md) lists every case.
 
 ## Phase 3 - Origin
 
@@ -144,7 +154,9 @@ sequenceDiagram
 
 ## Phase 4 - Settle
 
-Settlement happens only if the origin answered below 400, so a failing origin never charges the client. `settle_on_status` can narrow that to the statuses you list (for example `2xx` only, so a redirect does not charge); it can never include a 4xx or 5xx. A failure at settle time (including an error thrown while settling) returns a 402 `Settlement failed` that replaces the origin's response, and the client is not charged. The body carries the facilitator's `errorReason` as `details` only when it is a short machine code (for example `insufficient_funds`); free-form text, including the facilitator's `errorMessage` and the message of any thrown error, is written to the logs and never returned to the client.
+Settlement happens only if the origin answered below 400, so a failing origin never charges the client. `settle_on_status` can narrow that to the statuses you list (for example `2xx` only, so a redirect does not charge); it can never include a 4xx or 5xx. Any failure at settle time replaces the origin's response, so the content is never released without settlement.
+
+When the facilitator answers with a failure, the response carries the core's `PAYMENT-RESPONSE` header unchanged (`success: false`, `errorReason`, `transaction`, `network`), so a client can match on the code. The status follows the code: 402 when the client erred (for example `insufficient_funds` or an expired authorization), 5xx when the server side did (503 for `invalid_exact_evm_facilitator_insufficient_balance`, 500 when the seller and facilitator disagree after verify, 502 for `unexpected_settle_error`). For `settlement_pending` the core first retries settle once; a payment still pending gets 402 with the broadcast transaction hash in the header. When the facilitator does not answer (timeout, network error, unusable response), the response is a 502 without `PAYMENT-RESPONSE`: whether the transfer landed is unknown, so the client should check the chain before paying again. [status-contract.md](status-contract.md) lists every case.
 
 ```mermaid
 sequenceDiagram
@@ -168,10 +180,13 @@ sequenceDiagram
         OP->>F: POST /settle
         F->>B: submit the transfer (the facilitator pays gas)
         B-->>F: confirmed
-        alt settlement fails
-            F-->>OP: failure
-            OP-->>CF: 402 Settlement failed (replaces the origin response, customer not charged)
-            CF-->>C: 402
+        alt settlement fails (facilitator answers)
+            F-->>OP: failure, with a code
+            OP-->>CF: 402 or 5xx by code + PAYMENT-RESPONSE (success false; replaces the origin response)
+            CF-->>C: 402 or 5xx
+        else no usable answer (timeout, network error, unusable response)
+            OP-->>CF: 502, no PAYMENT-RESPONSE (outcome unknown; replaces the origin response)
+            CF-->>C: 502
         else settled
             F-->>OP: settled + transaction hash
             opt offer_receipt is enabled

@@ -12,6 +12,7 @@ import * as Signature from 'ox/Signature';
 import { createCdpFacilitatorConfig } from './cdp-auth';
 import { createSecretSource, CredentialsUnavailableError } from './credentials';
 import { offerReceiptDeclaration } from './settlement-context';
+import { recordSettleFailure, recordVerifyFailure, verifyRefusalFrom } from './failure-cause';
 import type { StatusRange } from './settle-status';
 
 /**
@@ -113,6 +114,12 @@ export interface X402ServerConfig {
    * constructing the request adapter.
    */
   publicHost?: string;
+  /**
+   * Facilitator client to use instead of the HTTP client built from
+   * `facilitatorUrl`. For tests: lets them run the real core against a stub
+   * facilitator. Never set from config.json.
+   */
+  facilitatorClient?: FacilitatorClient;
 }
 
 /**
@@ -157,15 +164,33 @@ class BakedSupportedFacilitatorClient implements FacilitatorClient {
  * not called during `initialize()`; see BakedSupportedFacilitatorClient.
  */
 export async function createX402Server(config: X402ServerConfig): Promise<x402HTTPResourceServer> {
-  const httpClient = new HTTPFacilitatorClient(facilitatorConfigFor(config));
-  const facilitator: FacilitatorClient = config.supported
-    ? new BakedSupportedFacilitatorClient(httpClient, config.supported)
-    : httpClient;
+  let facilitator: FacilitatorClient;
+  if (config.facilitatorClient) {
+    facilitator = config.facilitatorClient;
+  } else {
+    const httpClient = new HTTPFacilitatorClient(facilitatorConfigFor(config));
+    facilitator = config.supported
+      ? new BakedSupportedFacilitatorClient(httpClient, config.supported)
+      : httpClient;
+  }
 
   const resourceServer = new x402ResourceServer(facilitator).register(
     'eip155:*',
     new ExactEvmScheme()
   );
+
+  // Status contract hooks (docs/status-contract.md, failure-cause.ts). They
+  // only read the error the core is handling: a non-2xx verify refusal is
+  // recovered into the refusal it carries, so the client gets the 402
+  // challenge; every other error is recorded for the middleware to classify.
+  resourceServer.onVerifyFailure(async ({ error, transportContext }) => {
+    const refusal = verifyRefusalFrom(error);
+    if (refusal) return { recovered: true, result: refusal };
+    recordVerifyFailure(transportContext, error);
+  });
+  resourceServer.onSettleFailure(async ({ paymentPayload, error }) => {
+    recordSettleFailure(paymentPayload, error);
+  });
 
   // Offer-receipt extension — OPT-IN (default off), the only wiring change for
   // the feature. The extension's enrichPaymentRequiredResponse /
