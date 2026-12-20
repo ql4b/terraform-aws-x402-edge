@@ -75,13 +75,19 @@ The client is not charged in either case. The authorization stays unused and exp
 | Settled | the origin's (below 400) | core's, `success: true` | same, plus `Cache-Control` private | same, no `Cache-Control` change | *change*: private `Cache-Control` |
 | Facilitator answers with a failure code | per [the code table](#settle-failure-codes) | core's | 402 for every code | 402, no header | *change* |
 | `success: false` with no `errorReason` (core fills `Settlement failed`) | 402 | core's | 402 | 402, no header | *change*: header |
-| SDK facilitator timeout (`FacilitatorTimeoutError`) | 502 | none | 502 | 402 | *change* |
+| SDK facilitator timeout (`FacilitatorTimeoutError`) | 502 | none | 502 | 402 | *change*, see [timeouts](#timeouts) |
 | Facilitator response unusable: invalid JSON, wrong shape (`FacilitatorResponseError`) | 502 | none | 502 | 402 | *change* |
-| Module settle deadline reached (the Lambda timeout minus a margin, `handler/src/lib/deadline.ts`) | 504 | none, plus `x-x402-settlement: unknown` | n/a (no deadline) | 504 | See [open decision 1](#open-decisions) |
+| Module settle deadline reached (the Lambda timeout minus a margin, `handler/src/lib/deadline.ts`) | 502 | none, plus `x-x402-settlement: unknown` | n/a (no deadline) | 504 | *change*: same status as the SDK's timeout, see [timeouts](#timeouts) |
 | Transport error after the settle call was sent: network failure, non-2xx with an unparseable body | 502 | none | 402, with the raw error text as `errorReason` | 402, no header | *change*, deviation: the outcome is unknown, and a 402 tells the client it was not charged |
 | Module error before the settle call (pending-settlement header unreadable, server init) | 500 | none | 402 | 402 | *change*: nothing was submitted, but the cause is the system |
 
 Every non-2xx response in this phase carries `Cache-Control: no-store` and replaces the origin's response, so the content is never released without settlement.
+
+### Timeouts
+
+Both settle timeouts answer 502: the SDK's (`FacilitatorTimeoutError`, from the facilitator client's `timeoutMs`) and the module's own deadline, which fires first on Lambda@Edge because the function timeout is far below the SDK's 90-second default. One status for one condition: the facilitator did not answer in time, and whether the transfer landed is unknown.
+
+502 follows the core's own classification. `FacilitatorTimeoutError` extends `FacilitatorResponseError` "so HTTP middlewares surface it as a facilitator boundary failure (502) rather than an unhandled runtime error" (`@x402/core` 2.27.0, `types/facilitator.ts`). The same split runs through this contract: 502 is a failure at the facilitator boundary (timeout, unusable response, transport error), 500 is an unhandled error in the module. The body names the timeout. Neither carries `PAYMENT-RESPONSE`.
 
 ## Settle failure codes
 
@@ -104,15 +110,15 @@ Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a 
 | `invalid_payment_requirements` | The seller's requirements are invalid | system (seller config) | 500 | Do not re-sign. Report to the seller |
 | `unsupported_scheme` | Facilitator does not support the seller's scheme | system (seller config) | 500 | Do not re-sign. Report to the seller |
 | `unexpected_settle_error` | Unexpected failure while settling | system, outcome unknown | 502 | Check the chain before paying again |
-| `settlement_pending` | Broadcast, confirmation not established (the core already retried once) | system, outcome unknown | 5xx, see [open decision 2](#open-decisions) | Reconcile `transaction` on chain. Do not re-sign |
+| `settlement_pending` | Broadcast, confirmation not established (the core already retried once) | system, outcome unknown | 502, see [open decision 2](#open-decisions) | Reconcile `transaction` on chain. Do not re-sign |
 | any other code | Not in §9 (facilitator-specific) | unknown | 402, see [open decision 4](#open-decisions) | |
 
 **Caveat: codes are best effort.** A facilitator gas shortfall can surface as a generic error or as a revert that looks like an invalid signature ([docs.x402.org: Facilitator](https://docs.x402.org/core-concepts/facilitator), "Detecting a shortfall behind an ambiguous failure"). Not every facilitator detects it. The mapping follows the code the facilitator returned. It cannot correct a wrong one.
 
 ## Open decisions
 
-1. **Timeout status.** The reference uses 502 for the SDK's facilitator timeout. The module's own settle deadline returns 504 with `x-x402-settlement: unknown`. Both are 5xx under the rule. Keep both, or use one status for both timeouts.
-2. **`settlement_pending`.** The rule makes it a 5xx that still carries the core's `PAYMENT-RESPONSE` with the hash. The status (502 or 504), and whether the module reconciles on chain before answering, belong to the parked reconcile design (#44).
+1. **`x-x402-settlement: unknown`.** The module-specific header on its own deadline predates this contract, which already reads "no `PAYMENT-RESPONSE` after a settle call" as unknown. Keep it for existing consumers, or drop it.
+2. **`settlement_pending`.** 502, like every other unknown outcome at the facilitator boundary, but still carrying the core's `PAYMENT-RESPONSE` with the hash so the client can reconcile. Whether the module reconciles on chain before answering belongs to the parked reconcile design (#44).
 3. **System-side codes at verify.** `invalid_payment_requirements`, `unsupported_scheme` and `unexpected_verify_error` at verify are the seller's or facilitator's problem, yet the core folds every verify failure into its 402 challenge. Moving them to 5xx means reading the verify result before the core builds the challenge.
 4. **Unknown codes.** A facilitator-specific code outside §9 cannot be classified. 402 follows the reference; 502 follows the rule's "unknown" reading. Default to 402, or keep an allowlist of client-side codes and send everything else to 502.
 5. **Where the status mapping lives.** Mapping by `errorReason` reads the core's result but does not rewrite it. Transport errors after the settle call are already folded into a `success: false` result by the core and are indistinguishable from a facilitator's answer there; telling them apart needs the core's `onSettleFailure` hook, whose context carries the thrown `error` at the pinned 2.27.0 (`SettleFailureContext.error`), or a wrapper around the facilitator client.
