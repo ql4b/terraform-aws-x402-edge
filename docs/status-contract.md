@@ -120,7 +120,7 @@ Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a 
 | `unsupported_scheme` | Facilitator does not support the seller's scheme, after verify accepted it | server side (seller and facilitator disagree) | 500 | permanent until the seller fixes it | Do not re-sign. Report to the seller |
 | `unexpected_settle_error` | Unexpected failure while settling | server side (facilitator) | 502 | unknown | Check the chain before paying again |
 | `settlement_pending` | Broadcast, confirmation not established (the core already retried once) | server side (facilitator) | 402 for now, see [deferred](#deferred) | temporary | Reconcile `transaction` on chain. Do not re-sign |
-| any other code | Not in §9 (facilitator-specific) | unclear | 402, see [open decision 2](#open-decisions) | unknown | |
+| any other code | Not in §9 (facilitator-specific) | unclear | 402, see [open decision 1](#open-decisions) | unknown | |
 
 "Condition" is the temporary-or-permanent statement the body carries: temporary means the same request can succeed later without the client changing anything.
 
