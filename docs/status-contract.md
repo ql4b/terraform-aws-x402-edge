@@ -1,0 +1,125 @@
+# Status contract
+
+Which HTTP status and which x402 headers a client gets on a paid route, for every outcome, and why. This is the contract the handler is held to. Where it differs from the reference transport or from the module's current behavior, the table says so.
+
+**Status: proposed.** Rows marked *change* are not implemented yet. The "Module on `main`" column is the released behavior, which [request-flow.md](request-flow.md) describes.
+
+- [The rule](#the-rule)
+- [Sources and precedence](#sources-and-precedence)
+- [Request and verify](#request-and-verify-origin-request)
+- [Origin](#origin)
+- [Settle](#settle-origin-response)
+- [Settle failure codes](#settle-failure-codes)
+- [Open decisions](#open-decisions)
+
+## The rule
+
+Two signals, each with one job.
+
+**The status says whose problem it is, and whether the client should pay again.**
+
+- **4xx: the outcome is known and the request or payment is the cause.** `402`: the payment was not accepted and will not settle; pay, or fix the payment. `400`: the request is malformed; fix it.
+- **5xx: a system failure** (this module, the facilitator, the network, the seller's configuration). It is never an invitation to re-sign or pay again, and it carries no `Retry-After`. The client decides.
+
+**`PAYMENT-RESPONSE`, when present, says what happened to the money.** It is the `SettleResponse` produced by `@x402/core`, passed through unchanged.
+
+| `PAYMENT-RESPONSE` | Payment state |
+|---|---|
+| absent, before any settle call | Nothing was submitted. The authorization is unused on chain |
+| `success: true` | Settled. `transaction` is the hash |
+| `success: false`, `transaction: ""` | Not settled. `errorReason` is the code |
+| `success: false`, `errorReason: settlement_pending`, `transaction` set | Broadcast, confirmation unknown. Reconcile on chain |
+| absent, after a settle call | Unknown. Check the chain before paying again |
+
+The chain is the only authoritative record of whether money moved. Status and header are the module's best statement of it.
+
+## Sources and precedence
+
+The specification text, the SDK and the reference middleware do not always agree. This contract resolves them in this order:
+
+1. **The chain**, for whether a payment settled.
+2. **`@x402/core` at the pinned version** (`handler/package.json`), for header contents. Headers the core builds are passed through, never rewritten: clients parse them with the same core.
+3. **The reference HTTP transport at the pinned version** (`@x402/hono` / `@x402/express`), for statuses. Lambda@Edge has no framework package, so `handler/src/lib/middleware.ts` is a port of that layer.
+4. **The rule above**, where the reference contradicts it. Every such row is a listed deviation, with its reason, and a candidate upstream issue.
+
+Spec references: `specs/transports-v2/http.md` ("Error Handling", "Settlement Response Delivery"), `specs/x402-specification-v2.md` §5.3 (`SettleResponse`) and §9 (error codes), and [docs.x402.org: Facilitator](https://docs.x402.org/core-concepts/facilitator) (insufficient balance, `settlement_pending`, timeouts).
+
+## Request and verify (origin-request)
+
+No settle call happens in this phase, so no row carries `PAYMENT-RESPONSE`: nothing was submitted to the chain.
+
+| Outcome | Status | Headers | Reference transport | Module on `main` | |
+|---|---|---|---|---|---|
+| Non-canonical path | 400 | | n/a | 400 | |
+| No `PAYMENT-SIGNATURE` | 402 | `PAYMENT-REQUIRED` | 402 | 402 | |
+| `PAYMENT-SIGNATURE` not base64, or not JSON | 400 | `PAYMENT-REQUIRED` (with the specific `error`) | 402 | 402 | *change*, deviation (spec transport table: malformed payload is 400) |
+| Payment decodes but matches no requirements | 402 | `PAYMENT-REQUIRED` | 402 | 402 | |
+| Facilitator answers verify `isValid: false` | 402 | `PAYMENT-REQUIRED` | 402 | 402 | See [open decision 3](#open-decisions) for system-side codes |
+| Facilitator credentials cannot be read | 503 | | n/a | 503 + `Retry-After: 5` | *change*: drop `Retry-After` |
+| Facilitator unusable on verify: timeout, invalid JSON, wrong shape (`FacilitatorResponseError`) | 502 | | 502 | 500 | *change* |
+| Other error on verify (module, network) | 500 | | 500 | 500 | |
+
+## Origin
+
+| Outcome | Status | Headers | Reference transport | Module on `main` |
+|---|---|---|---|---|
+| Origin status 400 or higher | the origin's | | not settled, passed through | same |
+| Origin status not in `settle_on_status` | the origin's | | n/a (no such setting) | same |
+
+The client is not charged in either case. The authorization stays unused and expires at `validBefore`.
+
+## Settle (origin-response)
+
+| Outcome | Status | `PAYMENT-RESPONSE` | Reference transport | Module on `main` | |
+|---|---|---|---|---|---|
+| Settled | the origin's (below 400) | core's, `success: true` | same, plus `Cache-Control` private | same, no `Cache-Control` change | *change*: private `Cache-Control` |
+| Facilitator answers with a failure code | per [the code table](#settle-failure-codes) | core's | 402 for every code | 402, no header | *change* |
+| `success: false` with no `errorReason` (core fills `Settlement failed`) | 402 | core's | 402 | 402, no header | *change*: header |
+| SDK facilitator timeout (`FacilitatorTimeoutError`) | 502 | none | 502 | 402 | *change* |
+| Facilitator response unusable: invalid JSON, wrong shape (`FacilitatorResponseError`) | 502 | none | 502 | 402 | *change* |
+| Module settle deadline reached (the Lambda timeout minus a margin, `handler/src/lib/deadline.ts`) | 504 | none, plus `x-x402-settlement: unknown` | n/a (no deadline) | 504 | See [open decision 1](#open-decisions) |
+| Transport error after the settle call was sent: network failure, non-2xx with an unparseable body | 502 | none | 402, with the raw error text as `errorReason` | 402, no header | *change*, deviation: the outcome is unknown, and a 402 tells the client it was not charged |
+| Module error before the settle call (pending-settlement header unreadable, server init) | 500 | none | 402 | 402 | *change*: nothing was submitted, but the cause is the system |
+
+Every non-2xx response in this phase carries `Cache-Control: no-store` and replaces the origin's response, so the content is never released without settlement.
+
+## Settle failure codes
+
+Codes from `specs/x402-specification-v2.md` §9 that a facilitator returns in a `SettleResponse` at settle time. The reference transport returns 402 for all of them. In every row the header is the core's, unchanged.
+
+| `errorReason` | Meaning | Whose | Status | Client should |
+|---|---|---|---|---|
+| `insufficient_funds` | Payer lacks the tokens | client | 402 | Fund the wallet, pay again |
+| `invalid_exact_evm_payload_authorization_valid_after` | Authorization not yet valid | client | 402 | Re-sign with a valid window |
+| `invalid_exact_evm_payload_authorization_valid_before` | Authorization expired | client | 402 | Re-sign |
+| `invalid_exact_evm_payload_authorization_value_mismatch` | Amount differs from the requirements | client | 402 | Re-sign for the required amount |
+| `invalid_exact_evm_payload_signature` | Signature invalid | client (see caveat) | 402 | Re-sign |
+| `invalid_exact_evm_payload_recipient_mismatch` | `payTo` differs from the requirements | client | 402 | Re-sign to the required `payTo` |
+| `invalid_network` | Payload network not supported | client | 402 | Pay on an offered network |
+| `invalid_scheme` | Payload scheme invalid | client | 402 | Pay with an offered scheme |
+| `invalid_payload` | Payload malformed | client | 402 | Rebuild the payment |
+| `invalid_x402_version` | Protocol version not supported | client | 402 | Use the offered version |
+| `invalid_transaction_state` | Transaction failed or was rejected on chain | unclear | 402 | Terminal: nothing moved. Check the chain, then pay again |
+| `invalid_exact_evm_facilitator_insufficient_balance` | Facilitator cannot pay gas; the payment is valid | system | 503 | Do not re-sign (spec). Retry later or elsewhere |
+| `invalid_payment_requirements` | The seller's requirements are invalid | system (seller config) | 500 | Do not re-sign. Report to the seller |
+| `unsupported_scheme` | Facilitator does not support the seller's scheme | system (seller config) | 500 | Do not re-sign. Report to the seller |
+| `unexpected_settle_error` | Unexpected failure while settling | system, outcome unknown | 502 | Check the chain before paying again |
+| `settlement_pending` | Broadcast, confirmation not established (the core already retried once) | system, outcome unknown | 5xx, see [open decision 2](#open-decisions) | Reconcile `transaction` on chain. Do not re-sign |
+| any other code | Not in §9 (facilitator-specific) | unknown | 402, see [open decision 4](#open-decisions) | |
+
+**Caveat: codes are best effort.** A facilitator gas shortfall can surface as a generic error or as a revert that looks like an invalid signature ([docs.x402.org: Facilitator](https://docs.x402.org/core-concepts/facilitator), "Detecting a shortfall behind an ambiguous failure"). Not every facilitator detects it. The mapping follows the code the facilitator returned. It cannot correct a wrong one.
+
+## Open decisions
+
+1. **Timeout status.** The reference uses 502 for the SDK's facilitator timeout. The module's own settle deadline returns 504 with `x-x402-settlement: unknown`. Both are 5xx under the rule. Keep both, or use one status for both timeouts.
+2. **`settlement_pending`.** The rule makes it a 5xx that still carries the core's `PAYMENT-RESPONSE` with the hash. The status (502 or 504), and whether the module reconciles on chain before answering, belong to the parked reconcile design (#44).
+3. **System-side codes at verify.** `invalid_payment_requirements`, `unsupported_scheme` and `unexpected_verify_error` at verify are the seller's or facilitator's problem, yet the core folds every verify failure into its 402 challenge. Moving them to 5xx means reading the verify result before the core builds the challenge.
+4. **Unknown codes.** A facilitator-specific code outside §9 cannot be classified. 402 follows the reference; 502 follows the rule's "unknown" reading. Default to 402, or keep an allowlist of client-side codes and send everything else to 502.
+5. **Where the status mapping lives.** Mapping by `errorReason` reads the core's result but does not rewrite it. Transport errors after the settle call are already folded into a `success: false` result by the core and are indistinguishable from a facilitator's answer there; telling them apart needs the core's `onSettleFailure` hook, whose context carries the thrown `error` at the pinned 2.27.0 (`SettleFailureContext.error`), or a wrapper around the facilitator client.
+
+## Upstream candidates
+
+- The core returns 402 for an undecodable `PAYMENT-SIGNATURE`; the transport table says 400.
+- The core returns 402, with the raw error text as `errorReason`, for a transport failure after the settle call was sent, although the outcome is unknown and the facilitator docs call a facilitator 5xx indeterminate.
+- `invalid_exact_evm_facilitator_insufficient_balance` reaches the client as a 402, the status that asks for payment, while the spec says not to re-sign.
+- `settlement_pending` reaches the client as a 402 although it is non-terminal.

@@ -2,6 +2,8 @@
 
 What the two Lambda@Edge functions do on a paid route, phase by phase, and where each optional module feature appears. Optional steps are drawn as `opt` blocks labelled with the variable that enables them, so you can see what your configuration adds.
 
+Which status and headers a client gets for each outcome, and the rule behind them, is in [status-contract.md](status-contract.md).
+
 - [Overview](#overview)
 - [Phase 1 - Challenge](#phase-1---challenge-the-unpaid-402)
 - [Phase 2 - Verify](#phase-2---verify-the-paid-retry)
